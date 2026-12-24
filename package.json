@@ -1,0 +1,29 @@
+{
+  "name": "di-plus-tests",
+  "version": "1.0.0",
+  "private": true,
+  "author": "lzl",
+  "description": "Playwright Web 自动化测试工程",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22 <23"
+  },
+  "scripts": {
+    "test": "playwright test",
+    "test:list": "playwright test --list",
+    "test:smoke": "playwright test --config \"tests/basic/框架自检/e2e/playwright.config.ts\"",
+    "test:partner": "playwright test --config tests/di-plus-admin/往来单位/e2e/playwright.config.ts --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit",
+    "test:app": "playwright test --config \"tests/di-plus-admin/示例场景/e2e/playwright.config.ts\" --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit",
+    "test:ui": "playwright test --ui",
+    "test:headed": "playwright test --headed",
+    "test:debug": "playwright test --debug",
+    "typecheck": "tsc --noEmit",
+    "test:customer": "playwright test --config tests/di-plus-admin/客户档案/e2e/playwright.config.ts --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "@types/node": "^22.0.0",
+    "dotenv": "17.4.2",
+    "typescript": "~5.9.3"
+  }
+}

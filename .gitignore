@@ -1,0 +1,7 @@
+node_modules/
+.env
+.env.*
+!.env.example
+**/temp/
+**/api/测试结果.md
+**/e2e/测试结果.md
