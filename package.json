@@ -19,7 +19,8 @@
     "test:debug": "playwright test --debug",
     "typecheck": "tsc --noEmit",
     "test:customer": "playwright test --config tests/di-plus-admin/客户档案/e2e/playwright.config.ts --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit",
-    "test:process": "playwright test --config tests/di-plus-admin/工序档案/e2e/playwright.config.ts --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit"
+    "test:process": "playwright test --config tests/di-plus-admin/工序档案/e2e/playwright.config.ts --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit",
+    "test:warehouse": "playwright test --config tests/di-plus-admin/仓库档案/e2e/playwright.config.ts --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit"
   },
   "devDependencies": {
     "@playwright/test": "1.61.1",
