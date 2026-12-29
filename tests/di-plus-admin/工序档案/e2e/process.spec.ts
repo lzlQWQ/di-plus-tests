@@ -477,15 +477,22 @@ test('E2E-PT-02 部位多级树新建、跨类型隔离、启停、同级排序�
   }
 
   // 清空筛选进入完整树，同级上移 c2，再删除临时子部位 c2
-  await searchPart(p, root, '排序前加载完整树', '', '', '1');
-  log('部位同级上移', 'before', { id: c2.id, code: c2.code });
+  const beforeMove = await searchPart(p, root, '排序前加载完整树', '', '', '1');
+  const siblingIds = (rows: typeof beforeMove) => rows.filter((r) => r.parentId === parent.id).map((r) => r.id);
+  const beforeIds = siblingIds(beforeMove);
+  log('部位同级上移', 'before', { id: c2.id, code: c2.code, parentId: parent.id, beforeIds });
+  expect(beforeIds).toEqual([c1.id, c2.id]);
   await rowByKey(root, c2.id).getByText(c2.code, { exact: true }).first().click();
-  const [mvRes] = await Promise.all([
+  const [mvRes, refreshed] = await Promise.all([
     waitApi(p, '/admin/process/part/move-order', 'PUT'),
+    waitApi(p, '/admin/process/part/tree', 'GET', { partType: '1' }),
     btn(root, '上移').first().click(),
   ]);
-  log('部位同级上移', 'actual', { http: mvRes.http, code: mvRes.code });
+  const afterIds = siblingIds(flattenTree(refreshed.data ?? []));
+  log('部位同级上移', 'actual', { http: mvRes.http, code: mvRes.code, reloadCode: refreshed.code, afterIds });
   expect(mvRes.code).toBe(0);
+  expect(refreshed.code).toBe(0);
+  expect(afterIds).toEqual([c2.id, c1.id]);
 
   log('删除临时子部位', 'before', { id: c2.id, code: c2.code });
   await rowByKey(root, c2.id).getByText(c2.code, { exact: true }).first().click();
