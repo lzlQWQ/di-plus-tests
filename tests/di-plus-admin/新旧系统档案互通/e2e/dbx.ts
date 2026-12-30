@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 
 const targets = {
-  diPlus: { name: 'mysql8', host: '36.212.142.58', port: 3307, database: 'di_plus' },
+  diPlus: { name: '迪加测试库', host: '192.168.1.243', port: 3306, database: 'di_plus_coop_qa' },
   yizhi: { name: '衣智测试库', host: '192.168.1.243', port: 3308, database: 'cy' },
 };
 type Side = keyof typeof targets;
@@ -49,26 +49,35 @@ async function query(side: Side, sql: string): Promise<Rows> {
 
 export async function checkDatabases() {
   // 衣智新增客户带启用状态，接收程序还会按业务操作核对新增与启停授权。
-  const [[total, apps]] = await query('diPlus', `
-    SELECT (SELECT COUNT(*) FROM di_plus.customer_archive WHERE deleted=0), COUNT(*)
-    FROM di_plus.open_app a WHERE a.enabled=1 AND a.access_level='WRITE'
-      AND EXISTS (SELECT 1 FROM di_plus.open_endpoint e WHERE e.app_id=a.id
+  const [[total, tables, columns, apps]] = await query('diPlus', `
+    SELECT (SELECT COUNT(*) FROM customer_archive WHERE deleted=0),
+      (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+        AND table_name IN ('archive_sync_link','archive_sync_receipt','archive_sync_action')),
+      (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='customer_archive' AND column_name IN ('code','active_code')
+        AND character_maximum_length=255), COUNT(*)
+    FROM open_app a WHERE a.enabled=1 AND a.access_level='WRITE'
+      AND EXISTS (SELECT 1 FROM open_endpoint e WHERE e.app_id=a.id
         AND e.route IN ('POST /openapi/archive-sync/apply','POST /admin/archive-sync/apply'))
-      AND EXISTS (SELECT 1 FROM di_plus.open_endpoint e WHERE e.app_id=a.id
+      AND EXISTS (SELECT 1 FROM open_endpoint e WHERE e.app_id=a.id
         AND e.route IN ('GET /openapi/archive-sync/receipt','GET /admin/archive-sync/receipt'))
-      AND EXISTS (SELECT 1 FROM di_plus.open_endpoint e WHERE e.app_id=a.id
+      AND EXISTS (SELECT 1 FROM open_endpoint e WHERE e.app_id=a.id
         AND e.route IN ('POST /openapi/customer','POST /admin/customer'))
-      AND EXISTS (SELECT 1 FROM di_plus.open_endpoint e WHERE e.app_id=a.id
+      AND EXISTS (SELECT 1 FROM open_endpoint e WHERE e.app_id=a.id
         AND e.route IN ('PUT /openapi/customer/status','PUT /admin/customer/status'))`);
-  const [[legacy]] = await query('yizhi', 'SELECT COUNT(*) FROM cy.ba_customer WHERE tenant_id=171');
-  return { diPlus: Number(total), yizhi: Number(legacy), authorizedApps: Number(apps) };
+  const [[legacy, legacyTables]] = await query('yizhi', `
+    SELECT (SELECT COUNT(*) FROM cy.ba_customer WHERE tenant_id=171), COUNT(*)
+    FROM information_schema.tables WHERE table_schema=DATABASE()
+      AND table_name IN ('archive_sync_link','archive_sync_receipt')`);
+  return { diPlus: Number(total), yizhi: Number(legacy), authorizedApps: Number(apps),
+    diPlusTables: Number(tables), customerCodeColumns: Number(columns), yizhiTables: Number(legacyTables) };
 }
 
-// 写入前，从迪加当前可见的客户抽查主键，避免把其他环境的页面与开发库混用。
-export async function matchesDevelopmentCustomers(ids: string[]) {
+// DBX 已按主机、端口和库名选择连接，再抽查页面客户是否来自配对测试库。
+export async function matchesTestCustomers(ids: string[]) {
   if (!ids.length || ids.some(id => typeof id !== 'string' || !/^[1-9]\d{0,19}$/.test(id))) return false;
   const [[count]] = await query('diPlus',
-    'SELECT COUNT(*) FROM di_plus.customer_archive WHERE deleted=0 AND id IN (' + ids.join(',') + ')');
+    'SELECT COUNT(*) FROM customer_archive WHERE deleted=0 AND id IN (' + ids.join(',') + ')');
   return Number(count) === ids.length;
 }
 
@@ -81,7 +90,7 @@ export async function customer(side: Side, code: string, name: string) {
   const rows = await query(side, `
     SELECT CAST(c.id AS CHAR), CAST(c.code AS BINARY)=CAST('${code}' AS BINARY),
       CAST(c.name AS BINARY)=CAST('${name}' AS BINARY), l.source_key
-    FROM ${cy ? 'cy.ba_customer' : 'di_plus.customer_archive'} c
+    FROM ${cy ? 'ba_customer' : 'customer_archive'} c
     LEFT JOIN ${targets[side].database}.archive_sync_link l
       ON l.kind='customer_archive' AND l.local_key=CAST(c.id AS BINARY)
       AND l.local_scope='${cy ? '171' : 'di_plus'}' AND l.source_scope='${cy ? 'di_plus' : '171'}'
