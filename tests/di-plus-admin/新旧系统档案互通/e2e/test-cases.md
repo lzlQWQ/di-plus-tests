@@ -6,7 +6,7 @@
 
 在 `di-plus-tests` 使用 Node.js 22、Chrome、PowerShell 7 和已配置的 DBX（`dbx-mcp` 在 PATH 中）。本机不提交的 `.env` 中，`ARCHIVE_TEST_URL` 填 `http://192.168.1.243:30082/#/login`。脚本只对照本机[迪加系统测试环境](../../../../../di-plus-server/迪加系统测试环境.md)中的测试服入口并读取该节的登录账号。账号需能查询既有和新接收的客户，有新建权和客户编码、名称的查看及新增填写权。
 
-衣智 → 迪加由 Flink 调用后端，`ARCHIVE_API_BASE` 必须是执行节点能访问且信任证书的内网 HTTPS 地址，路径为 `/openapi/archive-sync`。浏览器和作业使用同一套迪加测试服务和测试库 `di_plus_coop_qa`。
+衣智 → 迪加由 Flink 调用后端，`ARCHIVE_API_BASE` 填执行节点能访问的内网 HTTP 或 HTTPS 地址，路径为 `/openapi/archive-sync`。使用 HTTPS 时执行节点须信任服务端证书。浏览器和作业使用同一套迪加测试服务和测试库 `di_plus_coop_qa`。
 
 先按[作业说明](../../../../../di-plus-server/archive-sync/README.md#首次接通)核实两端存量与日志起点、节点配置、绑定的专用应用及其账号权限，确认两个方向都允许联调。测试不会发布服务、提交作业、改授权或直接写库。
 
