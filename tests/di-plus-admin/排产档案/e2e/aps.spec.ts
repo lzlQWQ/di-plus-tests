@@ -192,7 +192,7 @@ async function closeDirtyPanel(p: Page, formSelector: string) {
     } else if (await closeBtn.isVisible({ timeout: 800 }).catch(() => false)) {
       await closeBtn.click();
     }
-    const discard = btn(p, '放弃修改').last();
+    const discard = p.getByRole('button', { name: /^(不保存|放弃)并关闭$/ }).last();
     if (await discard.isVisible({ timeout: 1500 }).catch(() => false)) {
       await discard.click();
     }

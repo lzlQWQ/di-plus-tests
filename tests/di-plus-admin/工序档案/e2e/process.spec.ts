@@ -108,7 +108,7 @@ async function confirmModal(p: Page, pathname: string, method: string) {
 
 async function closeDirtyPanel(p: Page) {
   await btn(p, '取消').last().click();
-  const discard = btn(p, '放弃修改').last();
+  const discard = p.getByRole('button', { name: /^(不保存|放弃)并关闭$/ }).last();
   if (await discard.isVisible({ timeout: 2500 }).catch(() => false)) {
     await discard.click();
   }

@@ -74,10 +74,10 @@ export async function checkDatabases() {
 }
 
 // DBX 已按主机、端口和库名选择连接，再抽查页面客户是否来自配对测试库。
-export async function matchesTestCustomers(ids: string[]) {
+export async function matchesTestCustomers(ids: string[], side: Side = 'diPlus') {
   if (!ids.length || ids.some(id => typeof id !== 'string' || !/^[1-9]\d{0,19}$/.test(id))) return false;
-  const [[count]] = await query('diPlus',
-    'SELECT COUNT(*) FROM customer_archive WHERE deleted=0 AND id IN (' + ids.join(',') + ')');
+  const source = side === 'yizhi' ? 'ba_customer WHERE tenant_id=171' : 'customer_archive WHERE deleted=0';
+  const [[count]] = await query(side, 'SELECT COUNT(*) FROM ' + source + ' AND id IN (' + ids.join(',') + ')');
   return Number(count) === ids.length;
 }
 

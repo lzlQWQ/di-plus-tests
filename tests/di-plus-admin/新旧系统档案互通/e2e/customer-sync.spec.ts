@@ -1,10 +1,15 @@
 /** @author lzl */
-import { test, expect, type Page, type Response } from '@playwright/test';
+import { test, expect, errors, type Page, type Response } from '@playwright/test';
 import { randomBytes, randomInt } from 'node:crypto';
-import { customer } from './dbx';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import { customer, matchesTestCustomers } from './dbx';
 
-const site = 'http://192.168.1.243:30080/smagar/mes/index.html';
+const site = 'http://192.168.1.243:30085/smagar/mes/index.html';
 const tenantCode = '8809b799-3c68-42d0-b689-471ab723da3a';
+// 默认本人登录；仅在明确授权的测试进程中启用本机测试账号。
+const automatic = process.env.ARCHIVE_YIZHI_AUTO_LOGIN === '1';
 type Sample = { code: string; name: string };
 type Side = 'diPlus' | 'yizhi';
 
@@ -129,20 +134,70 @@ async function verifyTenant(p: Page) {
 }
 
 async function createInYizhi(p: Page, s: Sample) {
-  log('衣智登录', 'before', { tenant: 171, login: '本人在衣智测试站登录，等待三分钟' });
-  await p.goto(site + '#/login?tenantCode=' + tenantCode + '/');
-  await p.waitForURL(u => u.origin === new URL(site).origin && u.hash.startsWith('#/main'), { timeout: 180_000 });
+  log('衣智登录', 'before', { tenant: 171, login: automatic ? '授权的衣智测试账号' : '本人在衣智测试站登录，等待三分钟' });
+  const login = site + '#/login?tenantCode=' + tenantCode;
+  await p.goto(login);
+  if (automatic) {
+    await expect(p).toHaveURL(login);
+    const env = dotenv.parse(readFileSync(path.resolve(__dirname, '../../../../../.env')));
+    if (!env.YIZHI_TEST_USERNAME || !env.YIZHI_TEST_PASSWORD) throw new Error('未配置衣智测试账号');
+    const form = p.locator('.login-form:visible');
+    await form.locator('input[type=text]').fill(env.YIZHI_TEST_USERNAME);
+    await form.locator('input[type=password]').fill(env.YIZHI_TEST_PASSWORD);
+    await form.locator('button.login-button').click();
+  }
+  await p.waitForURL(u => u.origin === new URL(site).origin && u.hash.startsWith('#/main'),
+    { timeout: automatic ? 30_000 : 180_000 });
   await verifyTenant(p);
 
-  // 同一客户菜单有两种表单布局，先核实当前账号实际显示的控件。
-  log('衣智表单', 'before', { menu: '档案管理 → 客户档案 → 新增' });
-  const group = p.locator('.el-menu-vertical').getByText(/^档案(管理)?$/).filter({ visible: true });
+  // 只在进入客户列表时处理自定义报表的无权提示，客户保存仍须正常返回成功。
+  let deniedReports = 0;
+  const onReport = (response: Response) => {
+    if (response.status() === 403 && new URL(response.url()).pathname.endsWith('/smCustReport/getCustReport')) {
+      deniedReports++;
+      log('衣智报表', 'actual', { route: '/smCustReport/getCustReport', http: 403 });
+    }
+  };
+  p.on('response', onReport);
+  const notice = p.locator('.el-message-box__wrapper:not(.msgbox-fade-leave-active):visible .el-message-box')
+    .filter({ hasText: '当前账号没有此操作权限' });
+  await p.addLocatorHandler(notice, async () => {
+    expect(deniedReports, '未确认是报表提示，停止操作').toBeGreaterThan(0);
+    deniedReports--;
+    await notice.getByRole('button', { name: '确定' }).click();
+  }, { noWaitAfter: true, times: 2 });
+  log('衣智列表', 'before', { menu: '档案 → 客户档案', tenant: 171 });
+  const group = p.locator('.el-menu-vertical .el-submenu__title:visible').filter({ hasText: '档案' });
   await group.hover();
   const menu = p.getByText('客户档案', { exact: true }).filter({ visible: true });
-  if (!(await menu.isVisible())) await group.click();
-  await menu.click();
+  // 平铺菜单需要点击分组；折叠菜单悬停后自动展开。
+  try {
+    await menu.waitFor({ timeout: 2200 });
+  } catch (error) {
+    if (!(error instanceof errors.TimeoutError)) throw error;
+    await group.click();
+  }
+  const [response] = await Promise.all([
+    p.waitForResponse(r => new URL(r.url()).pathname.endsWith('/baCustomer/listPage')),
+    menu.click(),
+  ]);
+  const result = await response.json();
+  log('衣智列表', 'actual', { http: response.status(), code: result.code });
+  expect([response.status(), result.code]).toEqual([200, 0]);
+  // 测试站和测试库可能是同一份历史数据的不同副本，核对整页，不能只抽最早的几条。
+  const ids = result.data.rows.map((row: { id: number | string; tenantId: number }) => {
+    expect(String(row.tenantId)).toBe('171');
+    return String(row.id);
+  });
+  log('核对衣智环境', 'before', { tenant: 171, sampleCount: ids.length });
+  const matched = await matchesTestCustomers(ids, 'yizhi');
+  log('核对衣智环境', 'actual', { matched });
+  expect(matched, '衣智页面客户与指定测试库不一致，停止新增，请核对测试站数据源').toBe(true);
+  log('衣智表单', 'before', { menu: '档案 → 客户档案 → 新增' });
   const list = p.locator('.bill-main .list-header:visible, .baCustomerProfile .head-right:visible');
-  await list.getByRole('button', { name: '新增', exact: true }).click();
+  await list.locator('button:visible').filter({ hasText: /^\s*新增\s*$/ }).click();
+  await p.removeLocatorHandler(notice);
+  p.off('response', onReport);
   const dialog = p.locator('.edit-dialog:visible, .edit-dialog-big2:visible');
   await expect(dialog.getByText('新增【客户档案】', { exact: true })).toBeVisible();
   const code = dialog.getByPlaceholder('请输入编码', { exact: true });
@@ -181,7 +236,7 @@ async function createInYizhi(p: Page, s: Sample) {
 
 test('E2E-002 衣智测试服新建客户，迪加页面能查到同一份档案', async ({ browser, page }) => {
   test.setTimeout(420_000);
-  if (test.info().project.use.headless !== false) {
+  if (!automatic && test.info().project.use.headless !== false) {
     throw new Error('衣智测试站需要本人登录；请用 npm run test:archive-sync:headed 启动');
   }
   await openDiPlus(page);
