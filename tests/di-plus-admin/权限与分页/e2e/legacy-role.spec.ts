@@ -1,6 +1,6 @@
 import { expect, test, type Request } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { scenarioRunDir } from '../../../../playwright.shared';
@@ -31,7 +31,22 @@ test('YZ-ROLE 旧测试站空角色生命周期，每次仅执行指定一步', 
   guard(/^DEMO-RA-[A-Z0-9]{5,9}$/.test(name), '批次格式不符');
   guard(!info.retry && !info.project.retries && info.config.workers === 1, '禁止并行或自动重试');
   const edit = step === 'rename' || step === 'delete';
-  const changed = name + '-B';
+  // 价格回收有独立的主键及撤权凭据，保留该角色原名以便核对同一组审计。
+  const priceRole = name === 'DEMO-RA-0101C' && step === 'delete';
+  function requireCleared() {
+    if (!priceRole) return;
+    const file = realpathSync(process.env.DI_OLD_PRICE_RECEIPT ?? '');
+    const age = Date.now() - statSync(file).mtimeMs;
+    guard(path.dirname(file) === realpathSync(path.resolve(__dirname, '../../../../../output/playwright/legacy-schema-20270101-231638-+0900'))
+      && /^price-receipt-\d{8}-\d{6}-\d{6}\.json$/.test(path.basename(file)) && age >= 0 && age < 180000, '请重新核对清退凭据');
+    const proof = JSON.parse(readFileSync(file, 'utf8'));
+    const row = proof.roles?.[0];
+    guard(proof.stage === 'clear' && proof.ok === true && proof.checks.unlinked === true
+      && proof.roles.length === 1 && row.name === name && row.roleId === target && !row.members && !row.priceGrants
+      && proof.priceAudit.grants === 2 && proof.priceAudit.revokes === 2, '必须先回收全部成品价权限');
+  }
+  requireCleared();
+  const changed = priceRole ? name : name + '-B';
   if (step !== 'preview') guard(process.env.DI_OLD_APPLY === name + '/' + step, '动作未启用');
   if (step !== 'create' && step !== 'preview') guard(target && /^[1-9]\d*$/.test(target), '缺少本批已核主键');
   const out = scenarioRunDir(path.resolve(__dirname, '..'));
@@ -80,6 +95,7 @@ test('YZ-ROLE 旧测试站空角色生命周期，每次仅执行指定一步', 
               allowed = isDeepStrictEqual(body, expected);
             }
             if (allowed) {
+              requireCleared();
               sent = req;
               armed = false;
               note('sent', { method: 'POST', action: p, target, value: edit ? changed : name });
