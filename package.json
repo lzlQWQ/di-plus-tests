@@ -17,6 +17,7 @@
     "test:permissions:member": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"ROLE-002 \"",
     "test:permissions:role:apply": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"ROLE-001 \"",
     "test:permissions:legacy:step": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-ROLE \"",
+    "test:permissions:dynamic:apply": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"ROLE-003 \"",
     "test:permissions:item:fields": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"DI-VIS \"",
     "test:permissions:legacy:fields": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-VIS \"",
     "test:partner": "playwright test --config tests/di-plus-admin/往来单位/e2e/playwright.config.ts --project=di-plus-admin-chromium --project=di-plus-admin-firefox --project=di-plus-admin-webkit",
