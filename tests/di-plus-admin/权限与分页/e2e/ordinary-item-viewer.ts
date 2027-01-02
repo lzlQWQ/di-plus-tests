@@ -116,8 +116,13 @@ export function createOrdinaryItemViewer(ctx: BrowserContext, ids: Ids, witness:
         check(['xhr', 'fetch'].includes(req.resourceType()) && !req.isNavigationRequest() &&
           !Object.keys(headers).some(k => /^(?:x-|proxy-|forwarded$|content-encoding$|transfer-encoding$)/i.test(k)),
           'ma-transport');
-        if (path === factor || m === 'POST') {
-          check(!headers.authorization && (entering ? !sent : ack), 'ma-anonymous');
+        // 登录成功切换路由时可能重挂登录页，只接受不携带凭据的双因子探测。
+        // 用请求发出时的阶段判定登录前、退出后证据，防止迟到响应跨阶段计入。
+        const factorProof = entering ? !sent : ack;
+        if (path === factor) {
+          check(m === 'GET' && !headers.authorization, 'ma-factor-auth');
+        } else if (m === 'POST') {
+          check(!headers.authorization && entering && !sent, 'ma-anonymous');
         } else {
           check((entering ? ack : !ack) && auth && /^Bearer [^\s,]+$/.test(headers.authorization || '') &&
             digest(headers.authorization) === auth, 'ma-auth');
@@ -145,7 +150,10 @@ export function createOrdinaryItemViewer(ctx: BrowserContext, ids: Ids, witness:
           check(code === 0, 'ma-code');
           if (m === 'GET') {
             if (path === feedback) check(same(data?.list, []) && Number(data.total) === 0, 'ma-feedback');
-            if (path === factor) { check(data === false, 'ma-factor'); anonymous = true; }
+            if (path === factor) {
+              check(data === false, 'ma-factor');
+              if (factorProof) anonymous = true;
+            }
             if (path === endpoint) { verifyLogin(data); identities++; }
             if (path === version) check(grant && data === grant.revision, 'ma-version');
           } else {

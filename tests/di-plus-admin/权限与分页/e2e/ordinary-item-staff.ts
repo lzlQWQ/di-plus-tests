@@ -346,6 +346,35 @@ export async function createOrdinaryItemStaff(ctx: BrowserContext, ids: Ids, wit
       const [result] = await Promise.all([get(users + '/direct-permissions'), button(root, '个人授权').click()]);
       const d = result.directPermissions;
       check(result.userId === id && !d.menuIdList.length && !d.dataScopeItemList.length && !d.fieldPermissions.length, '成员有个人授权');
+      if (bound && !disabled) {
+        const panel = page.locator('.record-panel:visible').filter({ has: page.locator('.direct-permission-body') });
+        const directView = panel.locator('.direct-permission-panel:visible');
+        const effectiveView = panel.locator('.effective-permission-panel:visible');
+        await settled();
+        await expect(directView).toBeVisible();
+        await button(panel.locator('.modal-footer-left'), '取消').click();
+        await expect(panel).toHaveCount(0);
+        const member = root.locator('tr.ant-table-row:visible[data-row-key="' + id + '"]');
+        const [opened] = await Promise.all([get(users + '/direct-permissions'), button(member, '查看权限').click()]);
+        await settled();
+        const grants = opened.effectivePermissions;
+        check(opened.userId === id && same(opened.directPermissions, d) &&
+          grants.menuIdList.length > 0 && grants.fieldPermissions.length > 0 &&
+          grants.dataScopeItemList.length > 0, '查看权限未命中原成员的有效权限');
+        await expect(effectiveView.locator('.panel-title')).toHaveText('有效权限集合（只读）');
+        await expect(effectiveView.locator('.table-setting-block:visible')).toContainText(/已授权\s*[1-9]\d*\s*项/);
+        await expect(effectiveView.locator('.table-operate-block:visible')).toHaveCount(0);
+        await expect(button(panel.locator('.modal-footer-left'), '保存')).toHaveCount(0);
+        await button(panel.locator('.direct-switch'), '个人授权').click();
+        await expect(directView).toBeVisible();
+        await expect(button(panel.locator('.modal-footer-left'), '保存')).toBeDisabled();
+        await button(panel.locator('.modal-footer-left'), '取消').click();
+        await expect(panel).toHaveCount(0);
+        guard();
+        console.log('[TEST_CONTEXT]', JSON.stringify({stepId:'MA-292-effective',batch,
+          rowShortcut:true,readOnly:true,direct:0,menus:grants.menuIdList.length,
+          fields:grants.fieldPermissions.length,scopes:grants.dataScopeItemList.length,returned:true}));
+      }
     }
   }
 

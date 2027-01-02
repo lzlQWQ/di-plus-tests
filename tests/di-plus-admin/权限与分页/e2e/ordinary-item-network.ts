@@ -164,7 +164,7 @@ export async function createOrdinaryNetwork(ctx: BrowserContext, ids: Ids, witne
     const pageOne = q.get('pageNum') === '1' && /^[1-9]\d{0,2}$/.test(q.get('pageSize') ?? '');
     if (p === feedback) {
       check(pageOne && q.size === 2, 'feedback');
-      q.set('startDate', '2000-01-02');
+      q.set('startDate', '2000-01-01');
       q.set('endDate', '2000-01-01');
       return;
     }
