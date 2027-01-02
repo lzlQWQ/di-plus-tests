@@ -3,9 +3,14 @@ import { isDeepStrictEqual } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { scenarioRunDir } from '../../../../playwright.shared';
 import { admin, api, site } from './context';
-import { check, sample, stages, plan, productReads, resources, saveGuard, type FieldMap, type Stage } from './axis-boundary';
+import { check, sample, stages, plan, productReads, resources, saveGuard, type FieldMap, type Stage as AxisStage } from './axis-boundary';
+import { taskFilter } from './task-filter';
+import { taskAssignment } from './task-assignment';
+import { taskGrants, taskStages, isTaskStage, type TaskStage } from './task-profile';
+type Stage = AxisStage | TaskStage;
 import { hold, exerciseAxis } from './axis-page';
 
 const native: {
@@ -19,7 +24,7 @@ const fields = roles + '/field-permissions';
 const roleList = roles + '/list';
 const users = '/admin/user';
 const userPage = users + '/page';
-const writes = {
+const axisWrites = {
   'create-role': ['POST', roles], 'create-viewer': ['POST', users],
   'begin-ranges': ['PUT', roles + '/dataScope'], 'begin-fields': ['PUT', fields], 'begin-menu': ['PUT', roles + '/menu'],
   login: ['POST', '/admin/login'],
@@ -31,7 +36,17 @@ const writes = {
   'retire-menu': ['PUT', roles + '/menu'], 'retire-fields': ['PUT', fields], 'retire-ranges': ['PUT', roles + '/dataScope'],
   'disable-viewer': ['PUT', users + '/status'], 'unbind-viewer': ['DELETE', roles + '/user'],
 } as const;
+const writes = {
+  ...axisWrites,
+  'create-task': ['POST','/admin/order/task'], 'cancel-task': ['PUT','/admin/order/task/cancellations'],
+  'noName-fields': axisWrites['begin-fields'], 'nameBack-fields': axisWrites['begin-fields'],
+  'noDirectory-menu': axisWrites['begin-menu'], 'directoryBack-menu': axisWrites['begin-menu'],
+  'noTarget-fields': axisWrites['begin-fields'], 'targetBack-fields': axisWrites['begin-fields'],
+} as const;
 type Step = keyof typeof writes;
+const taskSteps: Step[] = ['create-role','create-viewer','begin-fields','begin-menu','create-task','login',
+  'noName-fields','nameBack-fields','noDirectory-menu','directoryBack-menu','noTarget-fields','targetBack-fields',
+  'logout','cancel-task','retire-menu','retire-fields','disable-viewer','unbind-viewer'];
 const scopeNames = ['颜色档案', '尺码组', '尺码档案', '款号档案'];
 const ranges = scopeNames.map((_, i) => ({ dataScopeType: 105 + i, viewType: 1, departmentIds: [] }));
 const sameSet = (a: string[], b: string[]) => isDeepStrictEqual([...a].sort(), [...b].sort());
@@ -93,34 +108,49 @@ function normalizeBody(step: Step, body: any) {
   return body;
 }
 
-async function exercise(browser: Browser) {
+async function exercise(browser: Browser, taskMode: boolean) {
   const apply = process.env.DI_AXIS_PRECHECK !== '1';
   const batch = process.env.DI_ROLE_BATCH ?? '';
   const retest = batch === 'DEMO-AX-0102C';
   const duplicate = retest || batch === 'DEMO-AX-0102B';
-  check((duplicate || batch === 'DEMO-AX-0102A') && (apply ? process.env.DI_ROLE_APPLY === batch : !process.env.DI_ROLE_APPLY)
+  check((taskMode ? batch === 'DEMO-OT-0102A' && !process.env.DI_AXIS_RETIRE : duplicate || batch === 'DEMO-AX-0102A') && (apply ? process.env.DI_ROLE_APPLY === batch : !process.env.DI_ROLE_APPLY)
     && process.env.TEST_RUN_DIR
     && !process.env.DEBUG && !process.env.PWDEBUG, '本次只接受已独立预检的新窗口');
   const runDir = scenarioRunDir(path.resolve(__dirname, '..'));
   const archive = process.env.DI_ROLE_WITNESS_DIR;
   const waitCheckpoint = process.env.DI_ROLE_WAIT_CHECKPOINT === '1';
-  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === (retest ? 'axis-retest-0102-55' : duplicate ? 'axis-real-0102-55' : 'axis-0102-55'),
+  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === (taskMode ? 'task-self-0102-55' : retest ? 'axis-retest-0102-55' : duplicate ? 'axis-real-0102-55' : 'axis-0102-55'),
     '必须指定独立窗口并启用逐笔见证');
   if (duplicate) {
     const hash = createHash('sha256').update(readFileSync(path.join(path.dirname(archive), retest ? '0023-plan.json' : '0021-plan.json'))).digest('hex').toUpperCase();
     check(hash === (retest ? 'C24A69B1A3995B655A82729D432CC3CBE3672F90097989FA4F28993F5E7642BB' : '4201146EFA035E126ECDBD6D05DF8B3C7DF2DBD71B3C84CF2BBF6C5F375E99BC') && hash === process.env.DI_AXIS_DUPLICATE,
       '同码新增专用计划未通过校验');
   }
+  if (taskMode) {
+    const raw = readFileSync(path.join(path.dirname(archive), '0024-plan.json'));
+    const hash = createHash('sha256').update(raw).digest('hex').toUpperCase();
+    check(hash === 'CB3D3C88CB4419CAD36B3C4CEFD9EB5EDDCCF7F52EF356DEFA43434D367FBA91', '任务演练限定窗口');
+    const document = JSON.parse(raw.toString('utf8'));
+    check(hash === process.env.DI_TASK_PLAN && document.batch === batch && document.number === 24
+      && isDeepStrictEqual(document.steps, taskSteps) && !Object.keys(document.tables).length
+      && !document.layouts.length && !document.mps && isDeepStrictEqual(document.members.roles,[batch]), '本人筛选核对计划不符');
+  }
   const username = batch + '-U';
-  const realName = retest ? '韩栎' : duplicate ? '梁栩' : '秦沫';
+  const realName = taskMode ? '韩屿' : retest ? '韩栎' : duplicate ? '梁栩' : '秦沫';
   const phone = process.env.DI_ROLE_SYNTHETIC_PHONE ?? '';
-  check(phone === '199' + (retest ? '1023' : duplicate ? '1021' : '1004').padStart(8, '0'), '本批合成号码不匹配');
-  const steps = Object.keys(writes);
+  check(phone === '199' + (taskMode ? '1024' : retest ? '1023' : duplicate ? '1021' : '1004').padStart(8, '0'), '本批合成号码不匹配');
+  const steps = taskMode ? taskSteps : Object.keys(axisWrites);
+  const grants = (stage: Stage) => {
+    check(isTaskStage(stage) === taskMode, '不同业务的授权不可混用');
+    return isTaskStage(stage) ? taskGrants(stage) : plan(stage);
+  };
   let userId = '', departmentId = '', departmentName = '';
   let created = false, disabled = false, detached = false;
   const failedChecks: string[] = [];
   let awaitingRead: Step | undefined;
-  const payload = { roleName: '款色款码核对岗' + batch.slice(-5), roleCode: batch, remark: '款色款码引用演练 ' + batch };
+  const payload = taskMode
+    ? { roleName:'任务本人核对岗0102A', roleCode:batch, remark:'任务本人筛选演练 ' + batch }
+    : { roleName: '款色款码核对岗' + batch.slice(-5), roleCode: batch, remark: '款色款码引用演练 ' + batch };
   const ctx = await admin(browser, 1366);
   const page = await ctx.newPage();
   let roleId = '';
@@ -262,6 +292,10 @@ async function exercise(browser: Browser) {
 
   async function inspect(heading: string, path: string, byId = false) {
     guard();
+    if (taskMode) {
+      await page.bringToFront();
+      await page.waitForFunction(() => !document.hidden && !document.documentElement.hasAttribute('data-di-return'));
+    }
     await expect(current).toHaveText(payload.roleName);
     await setting.getByRole('tab', { name: heading, exact: true }).click();
     const refresh = button(tab, heading === '员工列表' ? '查询' : '刷新');
@@ -418,7 +452,7 @@ async function exercise(browser: Browser) {
   let currentMenu: string[] = [];
   let currentFields: FieldMap = {};
   async function setMenu(step: Step, stage?: Stage) {
-    const target = stage ? plan(stage) : { ids: [], leaves: {} };
+    const target = stage ? grants(stage) : { ids: [], leaves: {} };
     const endpoint = roles + '/menu/' + roleId;
     const matches = async (ids: string[]) => {
       const data = await inspect('功能权限', endpoint);
@@ -489,7 +523,7 @@ async function exercise(browser: Browser) {
 
   async function setFields(step: Step, stage?: Stage) {
     const before = currentFields;
-    const after: FieldMap = stage ? plan(stage).fields : {};
+    const after: FieldMap = stage ? grants(stage).fields : {};
     await verifyMember(false);
     verifyFields(await inspect('字段权限', fields, true), roleId, before);
     const changes = [];
@@ -552,7 +586,7 @@ async function exercise(browser: Browser) {
   }
 
   function matches(view: Snapshot | undefined, stage: Stage): view is Snapshot {
-    const target = plan(stage);
+    const target = grants(stage);
     return !!view && sameSet(view.commands, Object.keys(target.leaves)) && isDeepStrictEqual(view.fields, target.fields);
   }
 
@@ -571,7 +605,7 @@ async function exercise(browser: Browser) {
         part = 'read-scope';
         const meta = ['/admin/login', '/admin/login/two-factor', '/admin/login/permission-version',
           '/admin/support/message/unread-count', '/admin/support/dict/data/list'];
-        const allowed = resources.has(resource) || (!url.search && (meta.includes(resource)
+        const allowed = (!taskMode && resources.has(resource)) || (!url.search && (meta.includes(resource)
           || /^\/admin\/support\/(?:tableColumn|helpDoc\/list)\/\d+$/.test(resource)));
         check(allowed && url.origin === api, '未授权资源');
         if (method === 'OPTIONS') return await route.continue();
@@ -637,7 +671,7 @@ async function exercise(browser: Browser) {
     signedIn = step === 'login';
     if (signedIn) {
       const verifiedLogin = permission(result);
-      check(matches(verifiedLogin, 'begin'), '首次登录权限不符');
+      check(matches(verifiedLogin, taskMode ? 'visible' : 'begin'), '首次登录权限不符');
       sessionVersion = verifiedLogin.version;
       snapshots.set(tabs[0], verifiedLogin);
     }
@@ -646,7 +680,7 @@ async function exercise(browser: Browser) {
   async function login() {
     const p = await ordinary.newPage();
     tabs.push(p);
-    blocker = await saveGuard(p, batch, () => { locked = true; }, duplicate ? {
+    if (!taskMode) blocker = await saveGuard(p, batch, () => { locked = true; }, duplicate ? {
       authorize(stage) {
         guard();
         check(apply && signedIn && tabs.length === 2 && currentStage === stage && tabs.every(t => matches(snapshots.get(t), stage))
@@ -682,14 +716,14 @@ async function exercise(browser: Browser) {
       sibling.waitForResponse(r => new URL(r.url()).pathname === '/admin/login' && r.request().method() === 'GET').then(data),
       sibling.goto(site + '/#/home', { waitUntil: 'domcontentloaded' }),
     ]);
-    await verifyStage('login', 'begin', {});
+    await verifyStage('login', taskMode ? 'visible' : 'begin', {});
   }
 
   async function logout() {
     await tabs[1].close();
     const p = tabs[0];
     await p.bringToFront();
-    check(signedIn && matches(snapshots.get(p), 'saved') && blocker.complete(), '退出前身份或提交前检查不足');
+    check(signedIn && (taskMode ? matches(snapshots.get(p), 'targetBack') : matches(snapshots.get(p), 'saved') && blocker.complete()), '退出前身份或提交前检查不足');
     await p.locator('button[aria-label$="账户菜单"]:visible').first().click();
     await session('logout', p.locator('.avatar-menu:visible').getByText('退出登录', { exact: true }));
     await p.waitForURL(url => url.hash.startsWith('#/login'));
@@ -698,12 +732,131 @@ async function exercise(browser: Browser) {
     await p.close();
   }
 
+  let taskCheck: Awaited<ReturnType<typeof taskFilter>> | undefined;
+  let proof: Awaited<ReturnType<ReturnType<typeof taskAssignment>['create']>> | undefined;
+
+  async function verifyTask(step:Step, stage:TaskStage, facts:Record<string, unknown>) {
+    check(taskMode && signedIn && proof && proof.userId === userId && tabs.length === 2, '未核到本批任务和身份');
+    const [a,b] = tabs;
+    const before = sessionVersion;
+    const reopening = !taskCheck;
+    async function refresh(target: Page) {
+      await target.bringToFront();
+      await expect.poll(() => {
+        guard();
+        const now = snapshots.get(target);
+        return matches(now,stage) && (reopening ? now.version === before : now.version !== before);
+      },{timeout:90000}).toBe(true);
+      return snapshots.get(target)!.version;
+    }
+    const version = await refresh(a);
+    check(await refresh(b) === version, '任务双页身份不一致');
+    await a.bringToFront();
+    await a.waitForFunction(() => !document.hidden && !document.documentElement.hasAttribute('data-di-return'));
+    sessionVersion = version;
+    if (reopening) {
+      taskCheck = await taskFilter(a, {userId, taskId:proof.taskId, number:proof.number}, stage);
+    }
+    check(taskCheck, '未打开本人任务');
+    progress = 'task-' + stage;
+    const result = await taskCheck.run(stage);
+    guard();
+    check(tabs.every(t => matches(snapshots.get(t), stage) && snapshots.get(t)?.version === version), '任务核对时权限变动');
+    if (step === 'login' && sent === 6 && !awaitingRead) {
+      note('resumed-visible',result);
+      return;
+    }
+    await verified(step,{...facts, ...result, taskId:proof.taskId, number:proof.number, stage, matched:true, tabs:2});
+  }
+
+  async function taskCycle(resume = false, start:TaskStage = 'visible') {
+    if (!resume) {
+      check(taskMode && steps === taskSteps && !currentMenu.length && !Object.keys(currentFields).length, '非空角色');
+      await setFields('begin-fields','visible');
+      await setMenu('begin-menu','visible');
+    }
+    const ops = await ctx.newPage();
+    const dueDate = '2027-01-08';
+    const flow = taskAssignment(ops, {
+      userId,username,dueDate,apply,
+      async witness(step,phase,row) {
+        guard();
+        check(roleId && userId && row.userId === userId && created && !disabled && !signedIn
+          && process.env.DI_ROLE_APPLY === batch && apply, '仅允许本批成员');
+        if (phase === 'sent') {
+          check(!awaitingRead && steps[sent] === step && row.method === writes[step][0] && row.path === writes[step][1],
+            '任务写入顺序不符');
+          sent++;
+          awaitingRead = step;
+        }
+        check(awaitingRead === step && steps[sent - 1] === step, '任务接收顺序错误');
+        if (phase === 'read') await verified(step,row);
+        else receipt(step,phase,row);
+      },
+    });
+    if (resume) {
+      progress = 'resume-task';
+      proof = await flow.verify({taskId:'2139254131511001089', number:'OT2701021455056833', userId, dueDate, version:0, status:'PENDING'});
+      if (!signedIn) await verified('create-task',{...proof, title:batch + '-核对工艺单', productionId:'2138068063851905026',
+        productionNo:'MO2612300822034377',cancelReason:''});
+    } else {
+      progress = 'task-preview';
+      await flow.preview();
+      progress = 'create-task';
+      proof = await flow.create();
+    }
+    check(proof.userId === userId && proof.status === 'PENDING' && proof.version === 0 &&
+      (start === 'visible' ? !awaitingRead : signedIn && awaitingRead === 'noName-fields'), '新任务未核对');
+    if (!signedIn) await login();
+    else {
+      progress = 'resume-session';
+      const first = await ordinary.newPage();
+      for (const p of [first, await native.sibling(first)]) {
+        tabs.push(p);
+        await Promise.all([
+          p.waitForResponse(r => new URL(r.url()).pathname === '/admin/login' && r.request().method() === 'GET').then(data),
+          p.goto(site + '/#/home', { waitUntil:'domcontentloaded' }),
+        ]);
+        const state = snapshots.get(p);
+        check(matches(state,start) && (!sessionVersion || sessionVersion === state.version),'原会话身份或权限异常');
+        sessionVersion = state.version;
+      }
+      if (start === 'visible') await verifyStage('login','visible',{});
+      else {
+        check(awaitingRead && steps[sent - 1] === awaitingRead, '换权未签收');
+        await verifyStage(awaitingRead,start,String(awaitingRead).endsWith('-fields') ? {fields:currentFields} :
+          {menuIds:currentMenu, commands:Object.keys(taskGrants(start).leaves)});
+      }
+    }
+    for (const stage of taskStages.slice(taskStages.indexOf(start)+1)) {
+      check(taskCheck && tabs.length === 2, '缺少原始查询');
+      await taskCheck.prepare(stage);
+      await tabs[1].bringToFront();
+      await tabs[0].waitForFunction(() => document.hidden);
+      progress = stage + '-permissions';
+      if (stage === 'noDirectory' || stage === 'directoryBack') await setMenu((stage + '-menu') as Step,stage);
+      else await setFields((stage + '-fields') as Step,stage);
+    }
+    await taskCheck!.dispose();
+    await logout();
+    progress = 'cancel-task';
+    await ops.bringToFront();
+    const cancelled = await flow.cancel(proof);
+    check(cancelled.taskId === proof.taskId && cancelled.status === 'CANCELLED' && cancelled.version === 1 && !awaitingRead, '撤销任务未完成');
+    await ops.close();
+    await selectOwned();
+    await setMenu('retire-menu');
+    await setFields('retire-fields');
+    await retireMember();
+  }
+
   async function verifyStage(step: Step, stage: Stage | undefined, facts: Record<string, unknown>) {
     if (!stage || step === 'begin-menu' || step === 'begin-fields' || step === 'saved-fields') {
       await verified(step, facts);
       return;
     }
     currentStage = stage;
+    if (isTaskStage(stage)) return verifyTask(step, stage, facts);
     const [a, b] = tabs;
     const before = sessionVersion;
     const advance = async (p: Page) => {
@@ -811,6 +964,72 @@ async function exercise(browser: Browser) {
         await route.abort('blockedbyclient').catch(() => {});
       }
     });
+    if (process.env.DI_TASK_RESUME) {
+      const fromName = process.env.DI_TASK_RESUME === 'noName';
+      const connected = fromName || process.env.DI_TASK_RESUME === 'login';
+      const start = fromName ? 'noName' : 'visible';
+      if (fromName) check(createHash('sha256').update(readFileSync(path.join(archive,'noName-fields-ack.json'))).digest('hex').toUpperCase()
+        === '28B2F933A9FD83C4843E1943A95B498A5C79D4EDE36BE5852E1948A78D2AE4E7' &&
+        !existsSync(path.join(archive,'nameBack-fields-sent.json')),'撤姓名回执异常');
+      check(taskMode && apply && (connected || process.env.DI_TASK_RESUME === 'created') && path.resolve(archive) === archive &&
+        path.basename(archive) === batch && !lstatSync(archive).isSymbolicLink(), '仅允许接续已签收任务');
+      const ack = path.join(archive,'create-task-ack.json');
+      check(createHash('sha256').update(readFileSync(ack)).digest('hex').toUpperCase() ===
+        '05A7CD2F83722F0C231BD3A6A9135AB585C795B57424CF2AB3BA95DFF14156CF' &&
+        (connected ? !existsSync(path.join(archive,fromName ? 'noName-fields-read.json' : 'noName-fields-sent.json')) :
+          !existsSync(path.join(archive,'create-task-read.json')) && !existsSync(path.join(archive,'login-sent.json'))), '回执状态已变');
+      const prior = JSON.parse(readFileSync(ack,'utf8'));
+      check(prior.roleId === '2139253943618764801' && prior.userId === '2139254009075073025' && prior.batch === batch
+        && prior.taskId === '2139254131511001089' && prior.code === 0, '签收任务身份异常');
+      for (const step of steps.slice(0,connected ? 6 : 4)) {
+        const proof = JSON.parse(readFileSync(path.join(archive,step + '-checkpoint.json'),'utf8'));
+        check(proof.batch === batch && proof.step === step && proof.verified === true,'缺少独立见证');
+      }
+      const stash = path.resolve(__dirname,'../temp',fromName ? 'attempt-20270102160108748' : connected ? 'attempt-20270102155923837' : 'attempt-20270102155407770','interrupted-viewer.dpapi');
+      check(!lstatSync(stash).isSymbolicLink(), '专属身份路径不符');
+      const saved = spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',
+        '$s=[Console]::In.ReadToEnd();[System.Net.NetworkCredential]::new("",(ConvertTo-SecureString $s)).Password'],
+        {input:readFileSync(stash),encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:16000000});
+      check(saved.status === 0 && !saved.stderr, '未能接续本批身份');
+      let v;
+      try { v = JSON.parse(Buffer.from(saved.stdout.trim(),'base64').toString('utf8')); }
+      catch { throw Error('本批身份不完整'); }
+      check(v.batch === batch && v.roleId === prior.roleId && v.userId === prior.userId && typeof v.initial === 'string' &&
+        (connected ? v.state && v.session && !v.initial : !v.state && !v.session && v.initial.length),'本批身份不同');
+      mkdirSync(runDir,{recursive:true});
+      roleId = prior.roleId;
+      userId = prior.userId;
+      initial = v.initial;
+      created = true;
+      sent = fromName ? 7 : connected ? 6 : 5;
+      if (fromName) awaitingRead = 'noName-fields';
+      if (connected) {
+        check(v.state.origins.length === 1 && v.state.origins[0].origin === site &&
+          v.state.cookies.every((c: {domain:string})=>c.domain === '127.0.0.1'),'会话来源异常');
+        await ordinary.setStorageState(v.state);
+        await ordinary.addInitScript(({origin,session}:{origin:string; session:Record<string,string>})=>{
+          if (location.origin === origin) for (const [k,value] of Object.entries(session)) sessionStorage.setItem(k,value);
+        }, {origin:site,session:v.session});
+        signedIn = true;
+      } else awaitingRead = 'create-task';
+      currentFields = taskGrants(start).fields;
+      currentMenu = taskGrants(start).ids;
+      progress = 'resume-grants';
+      await selectOwned();
+      await verifyMember(false);
+      await verifyUser(false,true);
+      await selectOwned();
+      verifyFields(await inspect('字段权限', fields, true), roleId, currentFields);
+      const menu = await inspect('功能权限', roles + '/menu/' + roleId);
+      check(menu.roleId === roleId && sameSet(menu.selectedMenuId.map(String), currentMenu),'菜单不同');
+      const scopes = await inspect('数据范围', roles + '/dataScope/list/' + roleId);
+      check(Array.isArray(scopes) && !scopes.length, '范围不同');
+      await taskCycle(true,start);
+      guard();
+      check(Number(sent) === steps.length && !awaitingRead && disabled && detached && !signedIn && !failedChecks.length,'本人核对退场不完整');
+      note('readback', { batch, roleId, userId, writes: sent, members: 0, grants: 0, checkpoints: waitCheckpoint });
+      return;
+    }
     if (process.env.DI_AXIS_RETIRE) {
       check(apply && duplicate && batch === 'DEMO-AX-0102B' && process.env.DI_AXIS_RETIRE === batch
         && path.resolve(archive) === archive && path.basename(archive) === batch && !lstatSync(archive).isSymbolicLink(),
@@ -902,7 +1121,16 @@ async function exercise(browser: Browser) {
     await expect(button(panel, '保存')).toBeEnabled();
     guard();
     note('form', { batch, ...payload, collisions: 0, writes: sent });
-    if (!apply) return;
+    if (!apply) {
+      if (taskMode) {
+        progress = 'source-preview';
+        const preview = await ctx.newPage();
+        await taskAssignment(preview, { userId:'', username, dueDate:'2027-01-08' }).preview();
+        note('source-verified',{ batch, productionNo:'MO2612300822034377', writes:0 });
+        await preview.close();
+      }
+      return;
+    }
     check(!existsSync(path.join(runDir, 'create-role-sent.json')), '不能复用已发目录');
     mkdirSync(runDir, { recursive: true });
     if (archive) {
@@ -917,6 +1145,13 @@ async function exercise(browser: Browser) {
     await checkEmptyRole();
     await verified('create-role', { members: 0, grants: 0 });
     await newMember(false);
+    if (taskMode) {
+      await taskCycle();
+      guard();
+      check(sent === steps.length && !awaitingRead && disabled && detached && !signedIn && !failedChecks.length, '本人核对退场不完整');
+      note('readback', { batch, roleId, userId, writes: sent, members: 0, grants: 0, checkpoints: waitCheckpoint });
+      return;
+    }
     progress = 'scope-form';
     await setRanges(true);
     progress = 'field-form';
@@ -941,8 +1176,25 @@ async function exercise(browser: Browser) {
     check(failedChecks.length === 0, '外部回读存在缺口，保留回执且不重复提交');
     note('readback', { batch, roleId, userId, writes: sent, members: 0, grants: 0, checkpoints: waitCheckpoint });
   } catch (error) {
-    const frames = error instanceof Error ? [...(error.stack ?? '').matchAll(/axis-(?:return\.spec|page|boundary)\.ts:(\d+):\d+/g)].slice(0, 4).map(match => match[1]) : [];
-    note('interrupted', { progress, frames, writes: sent, awaitingRead });
+    const frames = error instanceof Error ? [...(error.stack ?? '').matchAll(/(?:axis-(?:return\.spec|page|boundary)|task-(?:filter|assignment))\.ts:(\d+):\d+/g)].slice(0, 4).map(match => match[1]) : [];
+    note('interrupted', { progress, frames, writes: sent, awaitingRead, task:taskMode,
+      issues: ['Timeout','toHaveCount','toHaveText','toBeVisible','strict mode','toBeEnabled','toBeDisabled','toHaveAttribute']
+        .filter(key=>String(error).includes(key)) });
+    // 仅当本批专属普通岗中断时，暂存同一测试身份以核清已经提交的操作。不保存管理员会话。
+    if (taskMode && created && userId && !disabled && (initial || signedIn) && !pending && !locked) {
+      const active = tabs[0];
+      const originOk = active && new URL(active.url()).origin === site;
+      if (initial || originOk) {
+        const payload = { batch, roleId, userId, initial, state:signedIn ? await ordinary.storageState() : null,
+          session:signedIn ? await active.evaluate(()=>Object.fromEntries(Object.entries(sessionStorage))) : null };
+        const result = spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',
+          '$s=[Console]::In.ReadToEnd(); ConvertFrom-SecureString (ConvertTo-SecureString $s -AsPlainText -Force)'],
+        { input:Buffer.from(JSON.stringify(payload)).toString('base64'), encoding:'utf8',timeout:12000,windowsHide:true,maxBuffer:16_000_000 });
+        if (result.status === 0 && !result.stderr && /^01000000[0-9a-f]+$/i.test(result.stdout.trim())) {
+          writeFileSync(path.join(runDir,'interrupted-viewer.dpapi'),result.stdout.trim(),{flag:'wx'});
+        }
+      }
+    }
     // 不把原始异常、用户资料、登录表单或凭据写入报告。未决写入由独立见证逐笔核查。
     throw Error('本批中止，核对最近一次见证后处理，禁止重试。阶段 ' + progress);
   } finally {
@@ -960,5 +1212,14 @@ test('AX-216 款色与款码，原生切回两帧、受限保存与回执、原�
     && info.project.use.headless === true, '本次必须无头且禁用录制、截图和跟踪');
   check(process.env.DI_AXIS_NATIVE === '1' && info.project.use.channel === 'msedge', '必须独占原生切签进程');
   note('native-blank', await native.preflight(browser));
-  try { await exercise(browser); } finally { native.intact(); }
+  try { await exercise(browser, false); } finally { native.intact(); }
+});
+
+test('OT-061 本人有任务时单撤姓名、员工查询和责任人，复授重选', async ({ browser }, info) => {
+  test.setTimeout(1_500_000);
+  check(info.retry === 0 && info.project.retries === 0 && info.config.workers === 1 && info.project.use.trace === 'off'
+    && info.project.use.screenshot === 'off' && info.project.use.video === 'off' && info.project.use.headless === true
+    && process.env.DI_AXIS_NATIVE === '1' && info.project.use.channel === 'msedge', '本人核对须单独无录制进程');
+  note('native-blank', await native.preflight(browser));
+  try { await exercise(browser, true); } finally { native.intact(); }
 });
