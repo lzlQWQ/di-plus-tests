@@ -11,6 +11,7 @@ const menuPath = 'smUser/getUserMenuAndGroup';
 const shell = new Set([publicConfig, 'smParameterValue/getTenantField', 'noLoginController/getLangsSetting',
   'smTenantModule/isModuleGranted']);
 const restricted = [
+  ['baProviderAddress', '供应商地址档案', 'baProviderAddress'],
   ['apsZqh', '企划单', 'apsZqh'],
   ['apsZqhPlan', '企划分配', 'apsZqhAllocat'],
   ['apsZqhBoard', '企划看板', 'apsZqhBoard'],
@@ -54,6 +55,7 @@ function menuFacts(groups: Group[]) {
       aliases.includes(String(m.moduleCode ?? '').toLowerCase())).length };
   });
   return { employee: controls.length, employeeTitles: employees.length,
+    supplier: menus.filter(m => title(m) === '供应商档案').length,
     item: menus.filter(m => title(m) === '款号档案').length, absent };
 }
 
@@ -68,7 +70,7 @@ async function revealEmployeeMenu(page: Page) {
   await expect(menu).toBeVisible();
 }
 
-test('YZ-AL-208 旧站测试岗年度企划与设计师分配菜单边界', async ({ browser }, info) => {
+test('YZ-AL-208 旧站测试岗企划分配与供应商地址菜单边界', async ({ browser }, info) => {
   test.setTimeout(100_000);
   const out = scenarioRunDir(path.resolve(__dirname, '..'));
   const events: object[] = [];
@@ -158,7 +160,7 @@ test('YZ-AL-208 旧站测试岗年度企划与设计师分配菜单边界', asyn
     const tenant = await conf.json();
     check(conf.ok() && tenant.code === 0 && /^[\w-]{1,64}$/.test(tenant.data));
     await conf.dispose();
-    note('before', { expected: '员工档案可见，企划及设计师任务五项无入口。只展开菜单，禁止进入业务页。' });
+    note('before', { expected: '员工档案可见，企划及设计师任务五项、供应商地址档案无入口。只展开菜单，禁止进入业务页。' });
     stage = '主菜单';
     await page.goto(urlFor('mes/index.html#/main?tenantCode=' + encodeURIComponent(tenant.data)), { waitUntil: 'domcontentloaded' });
     await expect.poll(() => menus.length, { timeout: 25000 }).toBeGreaterThan(0);
@@ -167,8 +169,9 @@ test('YZ-AL-208 旧站测试岗年度企划与设计师分配菜单边界', asyn
     await revealEmployeeMenu(page);
     const entries = page.locator('.el-menu-item');
     const item = await entries.filter({ hasText: /^\s*款号档案\s*$/ }).count();
-    check(item === menus[0].item);
-    note('control', { employeeVisible: true, itemEntries: item, openedPages: 0 });
+    const supplierEntries = await entries.filter({ hasText: /^\s*供应商档案\s*$/ }).count();
+    check(item === menus[0].item && supplierEntries === menus[0].supplier && supplierEntries === 1);
+    note('control', { employeeVisible: true, supplierEntries, itemEntries: item, openedPages: 0 });
     stage = '企划菜单核对';
     for (const [module, name] of restricted) {
       const count = await entries.filter({ hasText: new RegExp('^\\s*' + name + '\\s*$') }).count();

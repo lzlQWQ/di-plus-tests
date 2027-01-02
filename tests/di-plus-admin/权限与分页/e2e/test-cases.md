@@ -326,4 +326,4 @@ ROLE-001 仅允许单工作进程、零重试。`DI_ROLE_APPLY` 必须与批号�
 
 ### YZ-AL-208　旧端企划与分配菜单权限
 
-- `npm run test:permissions:legacy:annual:menu` 限定 30085、已核实的 DI_OLD_STATE 和 DI_OLD_ANNUAL=DEMO-AL-208。先核库内测试岗角色和部门合并授权。以员工档案为可见对照，核菜单接口和页面上企划单、企划分配、企划看板、设计师任务、新设计师任务均无入口。禁止直达受限路由，不查业务列表。
+- `npm run test:permissions:legacy:annual:menu` 限定 30085、已核实的 DI_OLD_STATE 和 DI_OLD_ANNUAL=DEMO-AL-208。先核库内测试岗角色和部门合并授权。以员工档案为可见对照，核菜单接口和页面上企划单、企划分配、企划看板、设计师任务、新设计师任务均无入口。同时核供应商档案可见、供应商地址档案未下发且页面无该菜单。禁止直达受限路由，不查业务列表。
