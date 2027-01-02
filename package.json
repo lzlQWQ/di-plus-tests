@@ -33,6 +33,7 @@
     "test:permissions:task:filter": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"OT-061 \"",
     "test:permissions:annual:draft": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"AY-208 \"",
     "test:permissions:allocation:contract": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"ALCHECK-208 \"",
+    "test:permissions:allocation": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"AL-208 \" --workers=1",
     "test:permissions:legacy:intersection": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-AND-205 \"",
     "test:permissions:dictionary:filter": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"DF-205 \"",
     "test:permissions:legacy:employee:grant": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-EG-240 \"",

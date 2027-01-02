@@ -26,21 +26,28 @@ const actions = {
 export type Run = {
   prior:{source:Record<Key,string>;sourceLabels:Record<Key,string>;operatorId:string;operatorName:string};
   actor:{id:string;administrator:boolean};
+  revokeImport?:()=>Promise<void>;
   witness:(step:AllocationStep, phase:'sent'|'ack', facts:Record<string,unknown>)=>void|Promise<void>;
 };
-type Slot = ({write:AllocationWrite} | {review:AllocationReview}) & {request?:Request;result?:AllocationResult};
+type Slot = ({write:AllocationWrite} | {review:AllocationReview}) & {
+  request?:Request;result?:AllocationResult;reject?:(error:Error)=>void;
+};
 export const issue = (e:any) => /^[a-zA-Z][a-zA-Z0-9-]{1,64}$/.test(e?.issue ?? '') ? e.issue : 'runtime';
 const extension = /^ext_[1-9]\d{15,18}$/;
 
 // 每个窗口只接受一项持久化操作。授权撤回窗口只可预览，不能提交保存。
 export async function openAllocation(ctx:BrowserContext, run:Run, allowed?:AllocationStep|'revoked') {
   const {prior, actor} = structuredClone({prior:run.prior,actor:run.actor});
+  const revokeImport=run.revokeImport;
+  check(allowed==='revoked' ? !actor.administrator && typeof revokeImport==='function' : revokeImport===undefined,
+    'revoke-hook');
   check(!ctx.pages().length && batch === 'DEMO-AL-0102B' && process.env.BASE_URL === site && process.env.DI_ROLE_BATCH === batch &&
     (!allowed || allowed === 'revoked' || Object.hasOwn(actions,allowed)), 'window-scope');
   const page = await ctx.newPage();
   let snapshot:(()=>AllocationState)|undefined, narrow:((url:URL)=>string)|undefined;
   let failed = '', used = false, active = 0, last = Date.now(), stamp = '', version = '';
   let ticket:Slot|undefined, exporting = false, selecting = false, previewHash = '';
+  let held=false;
   let createdPlan = '', createdAllocation = '';
   const counts = {planLists:0,planDetails:0,lists:0,details:0,designs:0,previews:0,exports:0};
   const schemas = new Set<string>();
@@ -262,7 +269,7 @@ export async function openAllocation(ctx:BrowserContext, run:Run, allowed?:Alloc
 
   async function guard(route:Route) {
     const req=route.request(), url=new URL(req.url()), method=req.method(), path=url.pathname;
-    let tracked=false;
+    let tracked=false, heldAt='', checkpointAt='';
     try {
       clean();
       check(req.frame()===page.mainFrame() && !req.redirectedFrom() && !url.username && !url.password && !url.hash,'origin');
@@ -309,6 +316,17 @@ export async function openAllocation(ctx:BrowserContext, run:Run, allowed?:Alloc
           const sha=digest(review.file);
           check(first || previewHash===sha,'preview-file');
           previewHash=sha;
+          if (!first && allowed==='revoked') {
+            // 保持浏览器发出的原请求在途。权限版本轮询、原页面重载及其只读请求继续正常执行。
+            check(!held && revokeImport && s.revision===1 && !req.failure(),'revoke-ticket');
+            held=true;
+            heldAt=new Date().toISOString();
+            await revokeImport();
+            checkpointAt=new Date().toISOString();
+            check(!req.failure() && req.frame()===page.mainFrame() && token===stamp &&
+              req.url()===url.href && same(state(),s) && digest(review.file)===sha &&
+              previewHash===sha && counts.previews===1 && counts.exports===1 && !used,'revoke-drift');
+          }
         } else {
           check(method===slot.write.method && !url.search &&
             /^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(headers['content-type'] || ''),'json-write');
@@ -323,6 +341,10 @@ export async function openAllocation(ctx:BrowserContext, run:Run, allowed?:Alloc
         check(ticket===slot && slot.request===req,'expired');
       }
       clean();
+      if (heldAt) {
+        console.log('[TEST_CONTEXT]',JSON.stringify({stepId:'revoked-confirm',batch,inFlight:true,
+          heldAt,checkpointAt,forwardedAt:new Date().toISOString()}));
+      }
       const response=await route.fetch({url:url.href,maxRedirects:0,maxRetries:0,timeout:30_000});
       try {
         const status=response.status(), type=response.headers()['content-type'] || '';
@@ -348,6 +370,7 @@ export async function openAllocation(ctx:BrowserContext, run:Run, allowed?:Alloc
       const targetPath=url.origin===api && /^\/admin\/[a-zA-Z0-9/-]+$/.test(path) ? path.replace(/\d+/g,':id') : 'other';
       console.log('[TEST_CONTEXT]',JSON.stringify({batch,step:allowed || 'read',method,path:targetPath,reason:failed}));
       await route.abort('blockedbyclient').catch(()=>{});
+      if (ticket?.request===req) ticket.reject?.(Object.assign(Error('确认请求未完成'),{issue:failed}));
     } finally { if (tracked) { active--; last=Date.now(); } }
   }
   await ctx.route('**/*',guard);
@@ -357,10 +380,18 @@ export async function openAllocation(ctx:BrowserContext, run:Run, allowed?:Alloc
     check(!used && !ticket && ('write' in slot ? slot.write.step===allowed : canPreview()),'submit');
     ticket=slot;
     try {
-      await Promise.all([page.waitForResponse(r=>r.request()===slot.request,{timeout:40000}),click()]);
+      // 仅此窗口的二次预览包含管理员操作及最长 270 秒的核库等待。实际网络转发仍限 30 秒。
+      const timeout=allowed==='revoked' && 'review' in slot && slot.review.step==='confirm' ? 420_000 : 40_000;
+      const denied=new Promise<never>((_,reject)=>{slot.reject=reject;});
+      await Promise.race([denied,Promise.all([page.waitForResponse(r=>r.request()===slot.request,{timeout}),click()])]);
       clean();
       check(slot.result,'missing-receipt');
-    } finally { ticket=undefined; }
+    } finally { slot.reject=undefined; ticket=undefined; }
+    if (allowed==='revoked' && held) {
+      await page.bringToFront();
+      await page.waitForFunction(()=>!document.hidden && !document.documentElement.hasAttribute('data-di-return'),
+        undefined,{timeout:20000});
+    }
     await quiet();
     return slot.result;
   }

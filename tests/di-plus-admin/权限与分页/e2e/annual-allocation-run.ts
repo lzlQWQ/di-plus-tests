@@ -20,6 +20,8 @@ export type AllocationDependencies = {
   viewer:BrowserContext;
   admin:BrowserContext;
   config:AllocationConfig;
+  /** 仅从已核对过的第二次原生预览请求调用。必须等到撤权回读和数据库检查均通过才返回。 */
+  revokeImport:()=>Promise<void>;
   witness:(step:AllocationStep, phase:Phase, facts:Facts)=>void|Promise<void>;
   checkpoint:(step:AllocationStep, doc:AllocationState)=>Verified;
   verifyPreview:(stage:PreviewStage, doc:AllocationState, facts:Facts)=>Verified;
@@ -103,19 +105,20 @@ function reviewEvidence(stage:AllocationStage,s:AllocationState,w:Pick<Window,'c
 
 /**
  * 上层提供已登录且没有打开页面的独立上下文，并负责角色授权、核库和最终上下文销毁。
- * add 后授予新列编辑权。preview 后只撤导入，revoked 后恢复，再执行 touch。
+ * add 后授予新列编辑权。revoked 确认请求在途时只撤导入，核实拒绝后恢复，再执行 touch。
  * touch 在同一普通岗页面确认旧表后，独立管理员窗口换版。reject 必须使用该普通岗原页。
  * 每次只执行一个阶段。失败即停止，不能在同一执行器重发或跳步。
  */
 export function createAllocationRun(dependencies:AllocationDependencies) {
-  const {viewer,admin,witness,checkpoint,verifyPreview}=dependencies;
+  const {viewer,admin,witness,checkpoint,verifyPreview,revokeImport}=dependencies;
   const prior=structuredClone(dependencies.config);
   check(viewer!==admin && !viewer.pages().length && !admin.pages().length && fresh(prior.operatorId) &&
-    [witness,checkpoint,verifyPreview].every(f=>typeof f==='function'),'run-input');
+    [witness,checkpoint,verifyPreview,revokeImport].every(f=>typeof f==='function'),'run-input');
   let index=0, busy=false, closed=false;
   let ordinary:Window|undefined, designer:Window|undefined, last:Window|undefined;
   let active:ReturnType<typeof journal>|undefined;
   let reviews:ReviewFact[]=[];
+  let removal:'pending'|'running'|'verified'='pending';
   function current() {
     check(ordinary && !ordinary.page.isClosed() && ordinary.page.context()===viewer,'ordinary-window');
     return ordinary;
@@ -136,12 +139,25 @@ export function createAllocationRun(dependencies:AllocationDependencies) {
   };
   const pages=allocationPages(runtime,prior);
   let verified=pages.snapshot();
+  async function revokeDuringConfirm() {
+    const w=current();
+    check(busy && !closed && !active && !designer && allocationStages[index]==='revoked' &&
+      removal==='pending' && reviews.length===1 && reviews[0].step==='preview' && reviews[0].code===0 &&
+      w.counts.previews===1 && same(verified,pages.snapshot()),'revoke-order');
+    removal='running';
+    await revokeImport();
+    check(busy && !closed && !active && !designer && allocationStages[index]==='revoked' &&
+      current()===w && reviews.length===1 && w.counts.previews===1 && same(verified,pages.snapshot()),
+      'revoke-window');
+    removal='verified';
+  }
   async function open(allowed:AllocationStep|'revoked',administrator=false) {
     const ctx=administrator ? admin : viewer;
     check(!ctx.pages().length && (administrator ? !designer : !ordinary) &&
       administrator===(allowed!=='revoked' && isDesign(allowed)),'run-window');
     const w=await openAllocation(ctx,{
       prior,actor:{id:administrator ? '1' : prior.operatorId,administrator},
+      revokeImport:allowed==='revoked' ? revokeDuringConfirm : undefined,
       async witness(step,phase,facts) {
         check(active && busy && !closed && step===allowed && allocationStages[index]===step,'window-receipt');
         await active.accept(step,phase,facts);
@@ -171,8 +187,9 @@ export function createAllocationRun(dependencies:AllocationDependencies) {
       await pages.reopen();
       await pages.preview();
     } else {
-      // 必须取得原页确认请求真实的拒绝回执。仅有弹窗关闭或本地提示不算后端复核。
+      // 先在原页点确认。撤权只能由这一请求的拦截器触发，失去确认框或仅有本地提示均不得通过。
       await pages.confirm('revoked');
+      check(removal==='verified','revoke-missing');
     }
     await w.quiet();
     const doc=pages.snapshot();
