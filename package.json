@@ -18,6 +18,7 @@
     "test:permissions:role:apply": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"ROLE-001 \"",
     "test:permissions:legacy:step": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-ROLE \"",
     "test:permissions:sku:long": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"SKU-209 \"",
+    "test:permissions:report:keys": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"RK-210 \"",
     "test:permissions:legacy:catalog": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-CATALOG-209 \"",
     "test:permissions:supplier:keys": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"SR-212 \"",
     "test:permissions:axis:return": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"AX-216 \"",
