@@ -211,3 +211,9 @@ ROLE-001 仅允许单工作进程、零重试。`DI_ROLE_APPLY` 必须与批号�
 - 只适用于本批 30085 空角色 2714 和模块 34。旧页两项“查询”同名，按响应顺序逐一比对 11 个复选框，只有 query 允许送出。拦截薪资、其他权限及整组授权。无真实用户或业务数据参与。
 - 每步单独运行 npm run test:permissions:legacy:employee:grant，原有 DI_OLD_STATE、DI_OLD_ORIGIN、DI_OLD_ROLE、DI_OLD_ROLE_ID，DI_OLD_PROOF 指向本轮 3308 只读回执。DI_OLD_EMPLOYEE_ACTION 分 preview、grant、revoke、restore、clear、unlink、verify。每笔写入另需 DI_EMPLOYEE_APPLY 为角色名/角色主键/当步动作。仅当已独立确认无权限和成员时，使用 DI_OLD_EMPTY_LINK 指定本批唯一关联，经原生身份清退接口解除。
 - 前一笔回执未核实不重试。权限明细 UI 与数据库交替确认，并独立检查四条审计。先复读关联消失后再清退角色。禁止复用本轮已删除角色。
+
+### DF-205 款号与字典选项交叉筛选
+
+- 原开发库管理员，DI_WIDTH 为 1366、1024 或 390，使用独立 TEST_RUN_DIR 和受保护 DI_ADMIN_STATE，执行 npm run test:permissions:dictionary:filter。demo.sql 第 170–171 行所列 DEMO-KH-03 和 DEMO-KH-04 分别使用 demo_dynamic_ip 的示例 IP 004、示例 IP 100。
+- 核布局 v7 字段 ext_2136287174608289793 配置为单选、可筛选和列表可见，100 条唯一选项。验证款号、单项相交、错误交叉、并集分别命中及重置后回读。按字典键验请求与响应，页面只显示标签。
+- 首屏和重置收窄自动查询，拦截图片、文件、反馈和帮助。其他业务点击必须由原页面发送带款号和实际选项的查询。未编辑字典及款号，未验证字典项停用。
