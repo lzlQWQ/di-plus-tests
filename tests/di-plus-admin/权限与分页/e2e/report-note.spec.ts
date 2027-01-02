@@ -65,8 +65,24 @@ test('RN-210 同一配码两窗首次填写和修改冲突、跨 PO 隔离及清
     part++;
     if(phase!=='read')return;
     check(sha(gate)===env.DI_NOTE_WITNESS && sha(baseline)===env.DI_NOTE_BEFORE,'witness');
-    const {stdout}=await promisify(execFile)('C:\\ProgramData\\miniconda3\\python.exe',
-      ['-I','-B','-X','utf8',gate,'checkpoint',step],{cwd:root,timeout:160_000,windowsHide:true,encoding:'utf8'});
+    const files=['sent','ack','read'].map(key=>path.join(archive,step+'-'+key+'.json'));
+    const pins=files.map(sha);
+    let stdout='';
+    // 只有独立只读校验超时、未留回执、原请求证据未变时才可重查。两窗和原草稿保持不动。
+    for(let attempt=0;attempt<2;attempt++) {
+      seal();
+      check(sha(gate)===env.DI_NOTE_WITNESS && sha(baseline)===env.DI_NOTE_BEFORE &&
+        !existsSync(path.join(archive,step+'-checkpoint.json')) && files.every((f,i)=>sha(f)===pins[i]),'checkpoint');
+      try {
+        ({stdout}=await promisify(execFile)('C:\\ProgramData\\miniconda3\\python.exe',
+          ['-I','-B','-X','utf8',gate,'checkpoint',step],{cwd:root,timeout:160_000,windowsHide:true,encoding:'utf8'}));
+        break;
+      } catch(err:any) {
+        const frames=String(err.stderr||'').match(/[a-zA-Z_-]+\.py#\d+/g);
+        console.log('[TEST_CONTEXT]',JSON.stringify({stepId:'checkpoint-error',step,frames,attempt}));
+        if(attempt || !err.killed) check(false,'checkpoint');
+      }
+    }
     const result=JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);
     const observed=json(path.join(archive,step+'-checkpoint.json'));
     check(result.verified && result.step===step && observed.verified && observed.step===step,'database');

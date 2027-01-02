@@ -137,6 +137,7 @@ function view(page: Page, order: Order, quiet?: Quiet) {
   async function enter(s?: State) {
     check(page.url() === 'about:blank' || page.url() === target, '页面不是本次专用窗口');
     await closed();
+    if (page.url() === target) await settled();
     await Promise.all([projection(false, s, false), page.url() === target
       ? page.reload({ waitUntil: 'domcontentloaded' }) : page.goto(target, { waitUntil: 'domcontentloaded' })]);
     await form.waitFor({ state: 'visible', timeout: 32000 });
