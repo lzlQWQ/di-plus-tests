@@ -176,3 +176,7 @@ ROLE-001 仅允许单工作进程、零重试。`DI_ROLE_APPLY` 必须与批号�
 
 物料账簿成本盘点使用原开发库指定演示仓、月份及两个批次。事先核原档、历史、上下期版本及完整期间，禁止全仓读取、跨账簿查询、导出及写入。核 9 条操作的类型和次数，分别打开面辅料详情并回到列表再查，按账簿、仓、月份、批次核每行与空备注，按货品键等待列表及详情各自的来源响应，比较辅料多选顺序。
 旧端 wmsMonthlyAdjust.vue 从月结明细选入 monthlySourceId、仓位、物料、采购和批号，WmsMonthlyAdjustService.updateStock 按调整单和月份更新。成品另有 ImsCostCheck。DI 的账簿键和独立备注需单验，此例不操作计价和过账，也不覆盖旧端调价。
+
+### YZ-CS-201　旧衣智新增和修改权限目录
+
+旧站 30085 已确认的专用空角色，前后独立核对角色主键、归属、成员、授权和审计。按指定角色名收窄自动列表，从真实树精确匹配 baCustomer、baSizeGroup、baSizeGroupList。悬停查看明细，逐项核对接口与未选中控件，禁止勾选或保存。对照 baCustomerList.vue、baSizeGroupList.vue 中新增和保存的 edit 权限，客户单独送货地址另由 deliveryAddressEdit 控制。验证授权项的划分，未代替受限成员办单。
