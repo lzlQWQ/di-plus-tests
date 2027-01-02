@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { axes, check, draft, forbidden, group, item, keys, sample, visible, type Axis, type Stage,
-  type productReads, type saveGuard } from './axis-boundary';
+  duplicateMessage, type productReads, type saveGuard } from './axis-boundary';
 import { site } from './context';
 
 type Monitor = ReturnType<typeof productReads>;
@@ -287,9 +287,17 @@ export async function exerciseAxis(p: Page, stage: Stage, next: Stage | undefine
     blocker.arm(stage);
     await save.click();
     await blocker.finish(stage);
-    await expect.poll(() => net.counts().lists, { timeout }).toBeGreaterThan(before);
-    await expect(stale).toBeVisible();
-    await expect(save).toBeDisabled();
+    if (blocker.duplicate) {
+      await expect(p.getByText(duplicateMessage, { exact: true }).first()).toBeVisible();
+      await expect(stale).toHaveCount(0);
+      await expect(save).toBeEnabled();
+      await expect(input('name')).toHaveValue(draftData.name);
+      check(net.counts().lists === before, '同码拒绝不应提交或重开');
+    } else {
+      await expect.poll(() => net.counts().lists, { timeout }).toBeGreaterThan(before);
+      await expect(stale).toBeVisible();
+      await expect(save).toBeDisabled();
+    }
     await expect(p.locator('.ant-message-success:visible')).toHaveCount(0);
     check(JSON.stringify(await clicks.jsonValue()) === '[true]', '保存点击不是一次真实用户动作');
     await clicks.dispose();
@@ -341,7 +349,9 @@ export async function exerciseAxis(p: Page, stage: Stage, next: Stage | undefine
     await expect(rows(area(held))).toHaveCount(0);
     await absent(p, forbiddenWords);
   }
-  return { held, facts: { stage, matched: true, projected: report.projected, blockedSaves: Number(isBlocked), forwarded: 0,
-    ...(isBlocked ? { ...draftData, noExtension: true, requestFailed: true, trustedClick: true, responses: 0 } : {}),
+  return { held, facts: { stage, matched: true, projected: report.projected, blockedSaves: Number(isBlocked && !blocker.duplicate),
+    forwarded: Number(isBlocked && blocker.duplicate),
+    ...(isBlocked ? { ...draftData, noExtension: true, requestFailed: !blocker.duplicate, trustedClick: true,
+      responses: Number(blocker.duplicate), ...(blocker.duplicate ? { rejection: 30001, duplicate: true } : {}) } : {}),
     ...(stage === 'saved' ? { storedReopened: true, storedVersion: sample.version } : {}) } };
 }

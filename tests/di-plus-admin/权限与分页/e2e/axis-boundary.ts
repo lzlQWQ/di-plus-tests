@@ -19,7 +19,8 @@ export const axes = {
 export const visible = (stage: Stage, key: Axis) => !stage.startsWith(key + '-');
 export const forbidden = (key: Axis) => [axes[key].field, axes[key].label, axes[key].value];
 export const draft = (batch: string, stage: Stage) => ({
-  code: batch + '-T' + stages.indexOf(stage), name: batch + '-临时试填' + stages.indexOf(stage),
+  code: batch === 'DEMO-AX-0102B' && (stage === 'color-field' || stage === 'size-field')
+    ? sample.code : batch + '-T' + stages.indexOf(stage), name: batch + '-临时试填' + stages.indexOf(stage),
 });
 export function check(value: unknown, reason: string): asserts value {
   if (!value) throw Error(reason);
@@ -67,13 +68,20 @@ function checkBody(request: Request, batch: string, stage: Stage) {
     '正文含引用扩展或原款标识');
 }
 
-// 页面层无条件中止所有非只读商品请求。普通成员上下文另设拒绝规则，无任何业务写入通路。
-export async function saveGuard(page: Page, batch: string, lock: () => void) {
+export const duplicateMessage = '款号编码或明细关系已存在，请核对后重试';
+type DuplicateCheck = {
+  authorize: (stage: Stage) => void;
+  record: (stage: Stage, part: 'sent' | 'ack', data: Record<string, unknown>) => void;
+};
+
+// 默认拦截所有商品写入。仅新批次可在已核有效原款、唯一键、授权档和完整正文后提交一次同码新增。
+export async function saveGuard(page: Page, batch: string, lock: () => void, duplicate?: DuplicateCheck) {
   const blocked = new Set<Stage>();
   let slot: { stage: Stage; req?: Request; failed?: boolean; valid?: boolean } | undefined;
   const target = (r: Request) => !['HEAD', 'GET', 'OPTIONS'].includes(r.method()) && new URL(r.url()).pathname.startsWith('/admin/product/');
-  page.on('response', res => { if (target(res.request())) lock(); });
-  page.on('requestfinished', r => { if (target(r)) lock(); });
+  const approved = new WeakSet<Request>();
+  page.on('response', res => { if (target(res.request()) && !approved.has(res.request())) lock(); });
+  page.on('requestfinished', r => { if (target(r) && !approved.has(r)) lock(); });
   page.on('requestfailed', r => {
     if (!target(r)) return;
     if (!slot || slot.req !== r || slot.failed ||
@@ -86,19 +94,42 @@ export async function saveGuard(page: Page, batch: string, lock: () => void) {
     try {
       const current = slot && !slot.req ? slot : undefined;
       if (current) current.req = request;
-      await route.abort('blockedbyclient');
       check(current && current === slot && request.frame() === page.mainFrame(), '非预定商品请求');
-      checkBody(request, batch, current.stage);
+      const stage = current.stage;
+      checkBody(request, batch, stage);
+      if (!duplicate) {
+        await route.abort('blockedbyclient');
+      } else {
+        check(batch === 'DEMO-AX-0102B' && draft(batch, stage).code === sample.code, '不允许创建不同编码');
+        duplicate.authorize(stage);
+        approved.add(request);
+        duplicate.record(stage, 'sent', { method: 'POST', path: item, ...draft(batch, stage), group: group.id,
+          colorId: axes.color.id, sizeId: axes.size.id, noExtension: true });
+        const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 25000 });
+        try {
+          const body = await response.json();
+          duplicate.record(stage, 'ack', { status: response.status(), code: body.code,
+            duplicate: body.msg === duplicateMessage });
+          check(response.status() === 200 && body.code === 30001 && body.msg === duplicateMessage,
+            '非预期的同码拒绝，请核库');
+          await route.fulfill({ response });
+        } finally { await response.dispose(); }
+      }
       current.valid = true;
-    } catch { lock(); }
+    } catch {
+      lock();
+      await route.abort().catch(() => {});
+    }
   });
   return {
+    duplicate: !!duplicate,
     arm(stage: Stage) {
       check((stage === 'color-field' || stage === 'size-field') && !slot && !blocked.has(stage), '禁止重发');
       slot = { stage };
     },
     async finish(stage: Stage) {
-      await expect.poll(() => !!slot?.failed && !!slot.valid && slot.stage === stage).toBe(true);
+      await expect.poll(() => !!slot?.valid && (duplicate ? !slot.failed : !!slot.failed) &&
+        slot.stage === stage, { timeout: 30000 }).toBe(true);
       blocked.add(stage);
       slot = undefined;
     },

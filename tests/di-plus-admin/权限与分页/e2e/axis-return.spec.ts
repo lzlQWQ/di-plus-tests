@@ -2,6 +2,7 @@ import { test, expect, type Browser, type Page, type Locator, type Response, typ
 import { isDeepStrictEqual } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { scenarioRunDir } from '../../../../playwright.shared';
 import { admin, api, site } from './context';
 import { check, sample, stages, plan, productReads, resources, saveGuard, type FieldMap, type Stage } from './axis-boundary';
@@ -93,24 +94,32 @@ function normalizeBody(step: Step, body: any) {
 }
 
 async function exercise(browser: Browser) {
-  const apply = true;
+  const apply = process.env.DI_AXIS_PRECHECK !== '1';
   const batch = process.env.DI_ROLE_BATCH ?? '';
-  check(batch === 'DEMO-AX-0102A' && process.env.DI_ROLE_APPLY === batch && process.env.TEST_RUN_DIR
+  const duplicate = batch === 'DEMO-AX-0102B';
+  check((duplicate || batch === 'DEMO-AX-0102A') && (apply ? process.env.DI_ROLE_APPLY === batch : !process.env.DI_ROLE_APPLY)
+    && process.env.TEST_RUN_DIR
     && !process.env.DEBUG && !process.env.PWDEBUG, '本次只接受已独立预检的新窗口');
   const runDir = scenarioRunDir(path.resolve(__dirname, '..'));
   const archive = process.env.DI_ROLE_WITNESS_DIR;
   const waitCheckpoint = process.env.DI_ROLE_WAIT_CHECKPOINT === '1';
-  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === 'axis-0102-55', '必须指定独立窗口并启用逐笔见证');
+  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === (duplicate ? 'axis-real-0102-55' : 'axis-0102-55'),
+    '必须指定独立窗口并启用逐笔见证');
+  if (duplicate) {
+    const hash = createHash('sha256').update(readFileSync(path.join(path.dirname(archive), '0021-plan.json'))).digest('hex').toUpperCase();
+    check(hash === '4201146EFA035E126ECDBD6D05DF8B3C7DF2DBD71B3C84CF2BBF6C5F375E99BC' && hash === process.env.DI_AXIS_DUPLICATE,
+      '同码新增专用计划未通过校验');
+  }
   const username = batch + '-U';
-  const realName = '秦沫';
+  const realName = duplicate ? '梁栩' : '秦沫';
   const phone = process.env.DI_ROLE_SYNTHETIC_PHONE ?? '';
-  check(phone === '199' + '1004'.padStart(8, '0'), '本批合成号码不匹配');
+  check(phone === '199' + (duplicate ? '1021' : '1004').padStart(8, '0'), '本批合成号码不匹配');
   const steps = Object.keys(writes);
   let userId = '', departmentId = '', departmentName = '';
   let created = false, disabled = false, detached = false;
   const failedChecks: string[] = [];
   let awaitingRead: Step | undefined;
-  const payload = { roleName: '款色款码核对岗0102A', roleCode: batch, remark: '款色款码引用演练 ' + batch };
+  const payload = { roleName: '款色款码核对岗' + batch.slice(-5), roleCode: batch, remark: '款色款码引用演练 ' + batch };
   const ctx = await admin(browser, 1366);
   const page = await ctx.newPage();
   let roleId = '';
@@ -135,7 +144,7 @@ async function exercise(browser: Browser) {
       check(!lstatSync(dir).isSymbolicLink(), '证据目录不能使用链接');
       writeFileSync(path.join(dir, step + '-' + phase + '.json'), JSON.stringify(row) + '\n', { flag: 'wx' });
     }
-    note(step + '-' + phase, { ...row, actor: step === 'login' || step === 'logout' ? '专属普通成员' : '原开发库测试管理员' });
+    note(step + '-' + phase, { ...row, actor: (step === 'login' || step === 'logout') && !facts.interrupted ? '专属普通成员' : '原开发库测试管理员' });
   }
 
   async function verified(step: Step, facts: Record<string, unknown>) {
@@ -148,7 +157,7 @@ async function exercise(browser: Browser) {
       // 外部只读校验器自行观察，不从测试进程启动命令或接收业务指令。
       const file = path.join(archive, step + '-checkpoint.json');
       try {
-        await expect.poll(() => existsSync(file), { timeout: 90_000 }).toBe(true);
+        await expect.poll(() => existsSync(file), { timeout: 165_000 }).toBe(true);
         check(!lstatSync(file).isSymbolicLink(), '回执路径异常');
         const result = JSON.parse(readFileSync(file, 'utf8'));
         check(result.step === step && result.batch === batch && result.verified === true, '独立核对未通过');
@@ -636,7 +645,19 @@ async function exercise(browser: Browser) {
   async function login() {
     const p = await ordinary.newPage();
     tabs.push(p);
-    blocker = await saveGuard(p, batch, () => { locked = true; });
+    blocker = await saveGuard(p, batch, () => { locked = true; }, duplicate ? {
+      authorize(stage) {
+        guard();
+        check(apply && signedIn && tabs.length === 2 && currentStage === stage && tabs.every(t => matches(snapshots.get(t), stage))
+          && awaitingRead === stage + '-fields' && process.env.DI_ROLE_APPLY === batch, '不在普通岗撤权核对中');
+      },
+      record(stage, part, data) {
+        const stepId = stage + '-duplicate-' + part;
+        const row = { stepId, actor: '专属普通成员', at: new Date().toISOString(), batch, roleId, userId, ...data };
+        writeFileSync(path.join(archive!, stepId + '.json'), JSON.stringify(row) + '\n', { flag: 'wx' });
+        note(stepId, row);
+      },
+    } : undefined);
     const [twoFactor] = await Promise.all([
       p.waitForResponse(r => new URL(r.url()).pathname === '/admin/login/two-factor' && r.request().method() === 'GET').then(data),
       p.goto(site + '/#/login', { waitUntil: 'domcontentloaded' }),
@@ -738,7 +759,7 @@ async function exercise(browser: Browser) {
         if (method === 'GET' && allowRead(url)) return await route.continue();
         if (method === 'OPTIONS' && url.origin === api && (allowRead(url) || path === pending?.path ||
           path === userPage || path === '/admin/support/feedback/page')) return await route.continue();
-        if (method === 'GET' && path === userPage && apply) {
+        if (method === 'GET' && path === userPage) {
           const q = url.searchParams;
           check(q.get('pageNum') === '1' && /^[1-9]\d{0,2}$/.test(q.get('pageSize') ?? '')
             && [...q.keys()].every(k => ['keyword', 'disabledFlag', 'pageNum', 'pageSize'].includes(k))
@@ -789,9 +810,84 @@ async function exercise(browser: Browser) {
         await route.abort('blockedbyclient').catch(() => {});
       }
     });
+    if (process.env.DI_AXIS_RETIRE) {
+      check(apply && duplicate && batch === 'DEMO-AX-0102B' && process.env.DI_AXIS_RETIRE === batch
+        && path.resolve(archive) === archive && path.basename(archive) === batch && !lstatSync(archive).isSymbolicLink(),
+      '仅限本批超时后的清退');
+      const digest = (name: string) => createHash('sha256').update(readFileSync(name)).digest('hex').toUpperCase();
+      const last = 'back-color-field-fields';
+      const recovered = path.join(path.dirname(archive), 'db-' + last + '.json');
+      check(digest(recovered) === 'D7D6EF12E699856EFF017FEA0B0E7099E4D9F561DEC54D0ABEDFD20D94BEBBE9'
+        && digest(path.join(archive, last + '-checkpoint.json')) === 'A7CF1B3BF032122C5222F2673A3D6D2675C238A7C7BEF891DD392847FB5A9AAF',
+      '须保留原超时回执及独立补核结果');
+      const prior = JSON.parse(readFileSync(path.join(archive, last + '-read.json'), 'utf8'));
+      check(prior.batch === batch && prior.roleId === '2139244157942628353' && prior.userId === '2139244225613529089'
+        && prior.verified && prior.stage === 'back-color-field' && !existsSync(path.join(archive, 'size-field-fields-sent.json')),
+      '退场前状态已变化');
+      created = true;
+      roleId = prior.roleId;
+      userId = prior.userId;
+      currentFields = plan('back-color-field').fields;
+      currentMenu = plan('back-color-field').ids;
+      check(isDeepStrictEqual(prior.fields, currentFields), '授权基准不同');
+      await selectOwned();
+      await verifyMember(false);
+      await verifyUser(false, true);
+      await selectOwned();
+      mkdirSync(runDir, { recursive:true });
+      // 执行中断后只核现态，未实施的授权变更和主动退出均不得计入通过。
+      for (const name of steps.slice(8, 17)) {
+        const step = name as Step;
+        progress = 'inspect-' + step;
+        const isField = step.endsWith('-fields');
+        const heading = isField ? '字段权限' : step === 'logout' ? '员工列表' : '功能权限';
+        const endpoint = isField ? fields : step === 'logout' ? roles + '/user/page' : roles + '/menu/' + roleId;
+        const reason = { interrupted:true, browserStepPerformed:false, action:'管理员只读核对现态' };
+        await setting.getByRole('tab', { name: heading, exact:true }).click();
+        const refresh = button(tab, heading === '员工列表' ? '查询' : '刷新');
+        await expect(refresh).toBeEnabled();
+        await expect(tab.locator('.ant-spin-spinning,.ant-btn-loading')).toHaveCount(0, { timeout:20000 });
+        guard();
+        note('inspect-' + step, { batch, roleId, userId, heading, ...reason });
+        const [req] = await Promise.all([page.waitForRequest(r => {
+          const url = new URL(r.url());
+          return r.method() === 'GET' && url.origin === api && url.pathname === endpoint && allowRead(url);
+        }), refresh.click()]);
+        receipt(step, 'sent', { method:req.method(), path:new URL(req.url()).pathname, ...reason });
+        const res = await req.response();
+        check(res, '无回读响应');
+        const result = await data(res);
+        receipt(step, 'ack', { status:res.status(), code:0, ...reason });
+        await expect(current).toHaveText(payload.roleName);
+        let observed;
+        if (isField) {
+          verifyFields(result, roleId, currentFields);
+          observed = { fields:currentFields };
+        } else if (step === 'logout') {
+          const person = result.list?.[0];
+          check(Number(result.total) === 1 && result.list.length === 1 && person.id === userId && person.username === username
+            && person.realName === realName && person.disabledFlag === false && person.administratorFlag !== true, '成员状态变化');
+          observed = { members:1, bound:true, loggedOut:false };
+        } else {
+          check(result.roleId === roleId && sameSet(result.selectedMenuId.map(String), currentMenu), '菜单状态变化');
+          observed = { menuIds:currentMenu };
+        }
+        awaitingRead = step;
+        await verified(step, { ...reason, ...observed });
+      }
+      sent = steps.indexOf('retire-menu');
+      await setMenu('retire-menu');
+      await setFields('retire-fields');
+      await setRanges(false);
+      await retireMember();
+      guard();
+      check(sent === steps.length && !awaitingRead && disabled && detached && !failedChecks.length, '清退未完成');
+      note('retired-after-interruption', { batch, roleId, userId, adminReads:9, cleanupWrites:5, businessPass:false, logoutAcknowledged:false });
+      return;
+    }
     note('preflight', { batch, apply, expected: '全新空角色，无同名或同码' });
     check((await open()).length === 0, '批号或名称已用，停止且不重发');
-    if (apply) {
+    {
       await newMember(true);
       await page.goto('about:blank');
       check((await open()).length === 0, '提交前角色查重不通过');
@@ -856,7 +952,7 @@ async function exercise(browser: Browser) {
   }
 }
 
-test('AX-216 款色与款码，原生切回两帧、受限提交前拦截、原行放弃重开', async ({ browser }, info) => {
+test('AX-216 款色与款码，原生切回两帧、受限保存与回执、原行放弃重开', async ({ browser }, info) => {
   test.setTimeout(1_500_000);
   check(info.retry === 0 && info.project.retries === 0 && info.config.workers === 1, '仅允许单进程、零重试');
   check(info.project.use.trace === 'off' && info.project.use.screenshot === 'off' && info.project.use.video === 'off'
