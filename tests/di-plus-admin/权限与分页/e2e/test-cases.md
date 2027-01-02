@@ -205,3 +205,9 @@ ROLE-001 仅允许单工作进程、零重试。`DI_ROLE_APPLY` 必须与批号�
 - 两端分次运行，使用独立 TEST_RUN_DIR。DI 入口为 npm run test:permissions:employee:history，原开发管理员受保护会话，DI_WIDTH 分别 1366、1024、390。对照 demo-resume-people.sql，真实查询 DEMO-T135 和 DEMO-E135A、DEMO-E135B。逐一验证班组和员工键、入职离职日期、班组名称。班组自动候选仅查停用班组，本地搜索后无选项。考勤首屏限空单号，筛选与新建空稿均原生搜索两工号，候选和已选均空，关闭不保存。
 - 旧站 npm run test:permissions:legacy:employee，受保护会话 DI_OLD_STATE 和已核实 DI_OLD_ORIGIN，DI_OLD_EMPLOYEE=DEMO-EH-240。限定 30085 及专用岗，1920×1080。菜单进入员工档案，核查询权，部门树仅透传一次，不记录内容。用英文逗号连接两项新生成且无通配符的合成编码，核默认在职、切离职、复在职分页参数、同一树键及真实空表。拦截个人配置保存及旁支。
 - 旧 BaEmployeeDAO.getPage 在有逗号时走编码或姓名 IN，列表返回全字段，禁用真实员工测试。下拉候选与历史档案筛选的状态规则分别核对，空查不能证明旧站非空离职排除。
+
+### YZ-EG-240 旧站员工档案的普通查询和薪资查询
+
+- 只适用于本批 30085 空角色 2714 和模块 34。旧页两项“查询”同名，按响应顺序逐一比对 11 个复选框，只有 query 允许送出。拦截薪资、其他权限及整组授权。无真实用户或业务数据参与。
+- 每步单独运行 npm run test:permissions:legacy:employee:grant，原有 DI_OLD_STATE、DI_OLD_ORIGIN、DI_OLD_ROLE、DI_OLD_ROLE_ID，DI_OLD_PROOF 指向本轮 3308 只读回执。DI_OLD_EMPLOYEE_ACTION 分 preview、grant、revoke、restore、clear、unlink、verify。每笔写入另需 DI_EMPLOYEE_APPLY 为角色名/角色主键/当步动作。仅当已独立确认无权限和成员时，使用 DI_OLD_EMPTY_LINK 指定本批唯一关联，经原生身份清退接口解除。
+- 前一笔回执未核实不重试。权限明细 UI 与数据库交替确认，并独立检查四条审计。先复读关联消失后再清退角色。禁止复用本轮已删除角色。

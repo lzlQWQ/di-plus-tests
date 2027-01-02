@@ -1,9 +1,11 @@
-import { expect, test, type BrowserContext, type Locator, type Page, type Response } from '@playwright/test';
+import { expect, test, type Browser, type TestInfo, type BrowserContext, type Locator, type Page, type Response } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { scenarioRunDir } from '../../../../playwright.shared';
+
+import { employeeGrant } from './employee-grant';
 
 const config = 'noLoginController/getDefalutTenantCode';
 const list = 'smRole/listPage', tree = 'smRoleModule/getTreePage', detail = 'smRoleModule/getPermissionByModuleCode';
@@ -11,7 +13,7 @@ const shell = new Set([config, 'smParameterValue/getTenantField', 'noLoginContro
   'smTenantModule/isModuleGranted', 'smUser/getUserParams', 'smUser/getUserMenuAndGroup', 'tsTenant/get',
   'smNoPermissionsController/getUserStoreList', 'smCustReport/getTodoListReport',
   'smMenuGroup/listPage', 'smNotice/getUserNotice', 'smNoPermissionsController/getNoticeChargePage']);
-const modules = [
+const splitModules = [
   { code: 'baCustomer', source: 'baCustomerList.vue', newGate: 'IsGrant(edit)', saveGate: 'IsGrant(edit)' },
   { code: 'baSizeGroup', source: 'baSizeGroupList.vue', newGate: 'IsTreeGrant(edit)', saveGate: 'IsTreeGrant(edit)' },
   { code: 'baSizeGroupList', source: 'baSizeGroupList.vue', newGate: 'IsGrant(edit)', saveGate: 'IsGrant(edit)' },
@@ -58,6 +60,14 @@ async function detailButton(p: Page, root: Locator, item: Item) {
 }
 
 test('YZ-CS-201 旧站专属空角色的客户、尺码组和尺码新增修改授权项', async ({ browser }, info) => {
+  await inspect(browser, info, false);
+});
+test('YZ-EG-240 旧站专用空角色单授员工查询、撤权与清退', async ({ browser }, info) => {
+  await inspect(browser, info, true);
+});
+
+async function inspect(browser: Browser, info: TestInfo, employee: boolean) {
+  const modules = employee ? [{ code: 'baEmployee' }] : splitModules;
   test.setTimeout(120_000);
   const out = scenarioRunDir(path.resolve(__dirname, '..'));
   const name = process.env.DI_OLD_ROLE ?? '';
@@ -70,6 +80,7 @@ test('YZ-CS-201 旧站专属空角色的客户、尺码组和尺码新增修改�
     writeFileSync(path.join(out, 'split-' + stepId + '.json'), JSON.stringify(entry) + '\n', { flag: 'wx' });
     console.log('[TEST_CONTEXT]', JSON.stringify(entry));
   };
+  const grant = employee ? employeeGrant(note) : null;
   try {
     check(/^DEMO-RA-[A-Z0-9]{5,9}$/.test(name) && !process.env.DI_OLD_APPLY && !process.env.DI_ROLE_APPLY
       && process.env.TEST_RUN_DIR && info.config.workers === 1 && !info.project.retries && !info.retry
@@ -107,9 +118,10 @@ test('YZ-CS-201 旧站专属空角色的客户、尺码组和尺码新增修改�
           check(post && roleId && String(req.postDataJSON().roleId) === roleId && Number(req.postDataJSON().type ?? 1) === 1);
         } else if (key === detail) {
           check(!blocked && roleId && post && requestBody && req.postData() === requestBody);
+          grant?.detail(req);
           requestBody = '';
           reads++;
-        } else check(asset || ((get || req.method() === 'POST') && shell.has(key)));
+        } else check((!blocked && roleId === '2714' && grant?.accept(key, req, u)) || asset || ((get || req.method() === 'POST') && shell.has(key)));
         const res = await route.fetch({ ...(postData ? { postData } : {}), maxRedirects: 0, maxRetries: 0, timeout: 15_000 });
         try {
           check(res.status() < 300 || res.status() >= 400);
@@ -138,7 +150,7 @@ test('YZ-CS-201 旧站专属空角色的客户、尺码组和尺码新增修改�
     const tenant = await conf.json();
     check(conf.ok() && tenant.code === 0 && /^[\w-]{1,64}$/.test(tenant.data));
     await conf.dispose();
-    note('intent', { roleFilter: { name }, modules: modules.map(m => m.code), expected: '核对新增与修改的实际授权项，不勾选、不保存' });
+    note('intent', { roleFilter: { name }, modules: modules.map(m => m.code), expected: grant ? '员工档案仅查询 ' + grant.action : '核对新增与修改的实际授权项，不勾选、不保存' });
     stage = 'menu';
     await page.goto(urlFor('mes/index.html#/main?tenantCode=' + encodeURIComponent(tenant.data)), { waitUntil: 'domcontentloaded' });
     const menu = page.locator('.el-menu-item').filter({ hasText: /^\s*角色授权\s*$/ });
@@ -169,7 +181,7 @@ test('YZ-CS-201 旧站专属空角色的客户、尺码组和尺码新增修改�
       }
       const item = matches[0];
       check(/^[1-9]\d*$/.test(String(item.id)) && item.name && !item.children?.length &&
-        Number(item.unSelectAll) === 1 && Number(item.selectAll) === 0);
+        Number(item.unSelectAll) === Number(!grant?.selected) && Number(item.selectAll) === 0);
       const { button, ui } = await detailButton(page, root, item);
       stage = m.code + '-open';
       requestBody = 'type=1&roleId=' + roleId + '&moduleId=' + item.id;
@@ -180,6 +192,36 @@ test('YZ-CS-201 旧站专属空角色的客户、尺码组和尺码新增修改�
       const body = await response.json();
       check(!blocked && response.ok() && body.code === 0 && !requestBody && Array.isArray(body.data) && body.data.length);
       const grants: Grant[] = body.data;
+      if (grant) {
+        check(item.code === 'baEmployee' && String(item.id) === '34' && item.name === '员工档案');
+        const queries = grants.filter(g => g.grantCode === 'query');
+        const enabled = grants.filter(g => Number(g.selected) === 1);
+        note('detail', { controls: grants.length, query: queries.length, checked: enabled.map(g => g.grantCode),
+          namesMatch: item.name === '员工档案', linked: grants.some(g => !!g.roleModuleId) });
+        check(queries.length === 1 && enabled.length === Number(grant.selected) &&
+          grants.every(g => Number(g.selected) === Number(grant.selected && g.grantCode === 'query') &&
+            (!g.roleModuleId || String(g.roleModuleId) === grant.link)));
+        const modal = root.locator('.el-dialog.edit-dialog-big:visible');
+        await expect(modal.locator('.el-dialog__header')).toContainText(item.name);
+        const boxes = modal.locator('.tabs-detail label.el-checkbox');
+        await expect(boxes).toHaveCount(grants.length);
+        await expect(boxes.locator('input:checked')).toHaveCount(enabled.length);
+        const captions = (await boxes.allInnerTexts()).map(text => text.trim());
+        const expected = queries[0].name.trim();
+        // 部署版档案 query 和 salaryQuery 同名。同一明细页按实际响应顺序渲染，另由发送端锁定精确授权码。
+        const index = grants.indexOf(queries[0]);
+        const codes = grants.map(g => g.grantCode);
+        note('query-control', { expected, captions, codes, index });
+        check(expected === '查询' && index >= 0 && codes.includes('salaryQuery') && new Set(codes).size === grants.length &&
+          grants.every((g, i) => !g.tabName && captions[i] === g.name.trim()));
+        const query = boxes.nth(index);
+        await expect(query).toHaveCount(1);
+        stage = 'employee-' + grant.action;
+        check(!blocked);
+        await grant.run(page, modal, query);
+        verified++;
+        continue;
+      }
       check(grants.every(g => typeof g.grantCode === 'string' && g.grantCode && !g.roleModuleId && String(g.selected) === '0'));
       const codes = grants.map(g => g.grantCode);
       note(m.code + '-response', { http: response.status(), code: body.code, selected: 0, grants: codes });
@@ -216,13 +258,13 @@ test('YZ-CS-201 旧站专属空角色的客户、尺码组和尺码新增修改�
       if (shared || split) verified++;
     }
     stage = 'complete';
-    note('complete', { verified, details: reads, blocked, writes: 0 });
+    note('complete', { verified, details: reads, blocked, writes: grant?.writes() ?? 0 });
     check(!blocked && verified === modules.length && reads === modules.length);
   } catch (error) {
     const lines = [...String((error as Error).stack).matchAll(/legacy-split.spec.ts:(\d+):/g)].map(m => m[1]);
-    console.log('[TEST_CONTEXT]', JSON.stringify({ stepId: 'interrupted', stage, lines, verified, reads, blocked, writes: 0 }));
-    throw Error('旧站空角色只读检查未通过，阶段 ' + stage);
+    console.log('[TEST_CONTEXT]', JSON.stringify({ stepId: 'interrupted', stage, lines, verified, reads, blocked, writes: grant?.writes() ?? 0 }));
+    throw Error('旧站空角色授权检查未通过，阶段 ' + stage);
   } finally {
     await ctx?.close();
   }
-});
+}
