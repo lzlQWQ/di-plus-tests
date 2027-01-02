@@ -1,13 +1,14 @@
-import { test, expect, type Locator, type Page, type Request, type Response } from '@playwright/test';
+import { createWorkbookMembers } from './workbook-members';
+import { test, expect, type Browser, type TestInfo, type Locator, type Page, type Request, type Response } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { scenarioRunDir } from '../../../../playwright.shared';
 import { admin, api, site } from './context';
 
-const batch = 'DEMO-WG-0101A';
+const textBatch = 'DEMO-WG-0101A', memberBatch = 'DEMO-WM-0102A';
 const moduleCode = 'productSizeGroup';
 const catalog = '/admin/product/size-group';
 const layout = '/admin/system/pageDesign/' + moduleCode;
@@ -18,11 +19,13 @@ const upload = workspace + '/import';
 const template = workspace + '/export';
 const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const conflict = '记录版本已变化，请刷新或重新导出';
-const field = { name: '组别核验0101A', kind: 'TEXT', anchor: 'record', searchable: true, inList: true,
+const textField = { name: '组别核验0101A', kind: 'TEXT', anchor: 'record', searchable: true, inList: true,
   active: true, required: false, serverValidate: true };
+const memberField = { ...textField, name: '组员核验0102A', kind: 'USERS' };
+const labels = ['许芃', '章尧'];
 const plan = {
   'create-a': ['POST', catalog], 'create-b': ['POST', catalog], publish: ['PUT', layout],
-  download: ['GET', template], advance: ['PUT', workspace + '/values'], stale: ['POST', upload],
+  download: ['GET', template], invalid: ['POST', upload], duplicate: ['POST', upload], advance: ['PUT', workspace + '/values'], stale: ['POST', upload],
   'download-commit': ['GET', template], commit: ['POST', upload], 'download-clear': ['GET', template], clear: ['POST', upload],
   'disable-a': ['PUT', catalog + '/disabled'], 'disable-b': ['PUT', catalog + '/disabled'], unpublish: ['PUT', layout],
 } as const;
@@ -36,10 +39,30 @@ const asset = /^\/(?:$|(?:@vite|@id|node_modules|src|\.vite|assets|public|brand|
 const checksum = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const filename = 'group-0101A.xlsx';
 
+function checkMemberWindow(step?: string, event?: string) {
+  const dir = path.resolve(__dirname, '../../../../../output/DiPlus续办验收-20261231/接续复核/开放');
+  const signed = path.join(dir, '实测分界55/windows/w0027');
+  const planFile = path.join(dir, '实测窗口55/requests/0027-plan.json');
+  const digest = (file: string) => checksum(readFileSync(file)).toUpperCase();
+  check(!lstatSync(signed).isSymbolicLink() && readdirSync(signed).sort().join(',') === 'open.dpapi,open.json',
+    '第 27 窗未独占开放');
+  const row = JSON.parse(readFileSync(path.join(signed, 'open.json'), 'utf8'));
+  const planData = JSON.parse(readFileSync(planFile, 'utf8'));
+  check(row.kind === 'open' && row.signature === process.env.DI_MEMBERS_SEAL && /^[A-F0-9]{64}$/.test(row.signature)
+    && row.cipher === digest(path.join(signed, 'open.dpapi')) && digest(planFile) === process.env.DI_MEMBERS_PLAN
+    && planData.batch === memberBatch && planData.number === 27 && planData.steps.length === 19
+    && process.env.DI_ROLE_APPLY === memberBatch, '本批签收或实测步骤不符');
+  if (step && event === 'sent') {
+    const i = planData.steps.indexOf(step);
+    const dir = process.env.DI_ROLE_WITNESS_DIR!;
+    check(i >= 0 && (i === 0 || existsSync(path.join(dir, planData.steps[i - 1] + '-checkpoint.json'))), '上步未核准');
+  }
+}
+
 function check(value: unknown, reason: string): asserts value {
   if (!value) throw Error(reason);
 }
-function note(stepId: string, data: object) {
+function log(batch: string, stepId: string, data: object) {
   console.log('[TEST_CONTEXT]', JSON.stringify({ stepId, batch, actor: '原开发库测试管理员', ...data }));
 }
 function button(root: Locator, label: string) {
@@ -52,15 +75,15 @@ function noAppearance(value: any) {
   return Object.entries(value).every(([key, val]) => lists.includes(key) ? same(val, []) :
     maps.includes(key) ? same(val, {}) : key === 'preset' && val == null);
 }
-function checkPublication(page: any, revision: number, fieldCode: string, submitting = false) {
+function checkLayout(field: typeof textField, base: number, page: any, revision: number, fieldCode: string, submitting = false) {
   check(page.revision === revision && Array.isArray(page.fields) && same(page.actions, []) && noAppearance(page.appearance)
     && Object.keys(page).every(k => ['revision', 'fields', 'actions', 'appearance', 'removed'].includes(k)), '公司原稿不是预期的空布局');
-  const present = submitting ? revision === 0 : revision === 1;
+  const present = submitting ? revision === base : revision === base + 1;
   check(page.fields.length === Number(present), '公司字段数变化');
   check(same(page.removed ?? [], submitting && !present ? [fieldCode] : []), '删除范围不匹配');
   if (!present) return;
   const f = page.fields[0];
-  if (submitting) check(same(f, field), '仅允许新增本批可选文字字段');
+  if (submitting) check(same(f, field), '仅允许新增本批可选字段');
   else {
     check(/^ext_[1-9]\d{15,18}$/.test(f.code) && (!fieldCode || f.code === fieldCode) && !f.dictionary && !f.rule
       && Object.entries(field).every(([key, val]) => f[key] === val), '回读字段不匹配');
@@ -82,7 +105,8 @@ const convert = String.raw`
 import io, json, sys, zipfile
 from openpyxl import load_workbook
 data = sys.stdin.buffer.read()
-spec = json.loads(sys.argv[1])
+spec, data = data.split(b'\n', 1)
+spec = json.loads(spec)
 with zipfile.ZipFile(io.BytesIO(data)) as z:
     assert len(z.infolist()) < 100 and sum(x.file_size for x in z.infolist()) < 2**22
     assert not any('externalLinks' in k or 'vbaProject' in k for k in z.namelist())
@@ -107,32 +131,46 @@ reopened = load_workbook(io.BytesIO(out.getvalue()), keep_links=False)
 assert lines(reopened.active) == [header] + [r[:6] + [v] for r, v in zip(spec['records'], spec['values'])]
 sys.stdout.buffer.write(out.getvalue())
 `;
-function prepare(source: Buffer, records: RecordState[], fieldCode: string, values: string[]) {
+function prepare(field: typeof textField, revision: number, source: Buffer, records: RecordState[], fieldCode: string, values: string[]) {
   check(source.length > 500 && source.length < 512 * 1024 && source.subarray(0, 2).toString() === 'PK', '未取得本批维护模板');
   const spec = {
     header: ['模块', '页面版本', '记录主键', '记录版本', '编码或单号', '名称', field.name + ' [' + fieldCode + ']'],
-    records: records.map(r => [moduleCode, '1', r.id, String(r.version), r.code, r.code, r.value]), values,
+    records: records.map(r => [moduleCode, String(revision), r.id, String(r.version), r.code, r.code, r.value]), values,
   };
-  const result = spawnSync('python', ['-E', '-P', '-B', '-X', 'utf8', '-c', convert, JSON.stringify(spec)],
-    { input: source, windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024 });
+  const result = spawnSync('python', ['-E', '-P', '-B', '-X', 'utf8', '-c', convert],
+    { input: Buffer.concat([Buffer.from(JSON.stringify(spec) + '\n'), source]), windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024 });
   check(result.status === 0 && result.stdout.length > 500, '模板标题、两行主键、版本、原值或重读未通过');
   return result.stdout;
 }
 
-test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚与恢复', async ({ browser }, info) => {
+test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚与恢复', ({ browser }, info) => verifyWorkbook(false, browser, info));
+test('WM-020 多人维护模板整批拒绝、双人导入、原序回读及清空', ({ browser }, info) => verifyWorkbook(true, browser, info));
+
+async function verifyWorkbook(multi: boolean, browser: Browser, info: TestInfo) {
+  const batch = multi ? memberBatch : textBatch;
+  const base = multi ? 4 : 0;
+  const field = multi ? memberField : textField;
+  const note = (step: string, data: object) => log(batch, step, data);
+  const checkPublication = (page: unknown, v: number, code: string, writing = false) => checkLayout(field, base, page, v, code, writing);
+  const folder = multi ? 'members-workbook-0102-55' : 'workbook-0101-55';
+  const preflight = multi && process.env.DI_MEMBERS_PREFLIGHT === '1' && !process.env.DI_ROLE_APPLY;
+  const members = { roleId: '', userA: '', userB: '' };
+  const errors = { stale: conflict, invalid: '第 3 行 ' + field.name + ' 选项不存在或不唯一', duplicate: '第 3 行选项重复' };
+  const names = (r: RecordState) => !r.value ? [] : r === a ? labels : labels.slice(1);
   test.setTimeout(900_000);
   check(info.config.workers === 1 && info.retry === 0 && info.project.retries === 0 && info.project.use.headless === true
     && info.project.use.trace === 'off' && info.project.use.screenshot === 'off' && info.project.use.video === 'off'
     && !process.env.DEBUG && !process.env.PWDEBUG, '只允许单进程无头零重试，禁用调试与录制');
   const archive = process.env.DI_ROLE_WITNESS_DIR;
   const run = scenarioRunDir(path.resolve(__dirname, '..'));
-  check(process.env.BASE_URL === site && process.env.DI_ROLE_BATCH === batch && process.env.DI_ROLE_APPLY === batch &&
+  check(process.env.BASE_URL === site && process.env.DI_ROLE_BATCH === batch && (preflight || process.env.DI_ROLE_APPLY === batch) &&
     process.env.TEST_RUN_DIR && process.env.DI_ROLE_WAIT_CHECKPOINT === '1' && archive &&
-    archive === path.resolve(__dirname, '../../../../../output/playwright/workbook-0101-55', batch)
+    archive === path.resolve(__dirname, '../../../../../output/playwright', folder, batch)
     && !existsSync(archive) && !lstatSync(path.dirname(archive)).isSymbolicLink(), '需要本批独立空目录及逐笔见证');
   const before = JSON.parse(readFileSync(path.join(path.dirname(archive), 'before.json'), 'utf8'));
-  check(before.batch === batch && before.verified && before.readOnly && before.actorVerified && before.revision === 0
+  check(before.batch === batch && before.verified && before.readOnly && before.actorVerified && before.revision === base
     && before.collisionCount === 0 && before.activeHooks === 0 && before.automationEmpty && before.queued === 0, '本批只读预检未到位');
+  if (multi && !preflight) checkMemberWindow();
   const python = spawnSync('python', ['-E', '-P', '-B', '-c', 'import openpyxl'], { windowsHide: true, timeout: 10_000 });
   check(python.status === 0, '需要原开发机可用的工作簿读取组件');
   const a: RecordState = { id: '', code: batch + '-A', disabled: false, value: '', version: 0 };
@@ -144,10 +182,11 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
   const pages = new Set([p]);
   const confirmed = new Set<Page>();
   let ticket: Ticket | undefined;
-  let actorId = '', fieldCode = '', revision = 0, index = 0;
+  let actorId = '', fieldCode = '', revision = base, index = 0;
   let phase = 'preflight', blocked = false;
   const explicit = new Map<Page, string>();
-  const steps = Object.keys(plan) as Step[];
+  const steps = (Object.keys(plan) as Step[]).filter(step => multi
+    ? step !== 'advance' && step !== 'stale' : step !== 'invalid' && step !== 'duplicate');
   const sameView = (entry: RecordState, row: any) => row?.id === entry.id && row.code === entry.code
     && row.version === entry.version && row.name === entry.code && row.disabledFlag === entry.disabled;
   const pathOf = (res: Response) => new URL(res.url()).pathname;
@@ -162,8 +201,9 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
       return data.data;
     });
 
-  function receipt(step: Step, event: 'sent' | 'ack' | 'read', facts: object) {
-    const row = { step, phase: event, batch, fieldCode, idA: a.id, idB: b.id, at: new Date().toISOString(), ...facts };
+  function receipt(step: string, event: 'sent' | 'ack' | 'read', facts: object) {
+    if (multi) checkMemberWindow(step, event);
+    const row = { step, phase: event, batch, ...(multi ? members : {}), fieldCode, idA: a.id, idB: b.id, at: new Date().toISOString(), ...facts };
     for (const directory of [run, archive!]) {
       check(!lstatSync(directory).isSymbolicLink(), '见证目录被替换');
       writeFileSync(path.join(directory, step + '-' + event + '.json'), JSON.stringify(row) + '\n', { flag: 'wx' });
@@ -174,13 +214,17 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
   async function verified(step: Step, facts: object = {}) {
     check(!blocked && ticket?.step === step && ticket.request && step === steps[index], '见证顺序错误');
     receipt(step, 'read', { verified: true, revision, records: active(), ...facts });
-    const file = path.join(archive!, step + '-checkpoint.json');
-    phase = step + '-checkpoint';
-    await expect.poll(() => existsSync(file), { timeout: 30_000 }).toBe(true);
-    check(!lstatSync(file).isSymbolicLink() && same(JSON.parse(readFileSync(file, 'utf8')), { step, batch, verified: true }),
-      '独立回读未通过');
+    await checkpoint(step);
     index++;
     ticket = undefined;
+  }
+
+  async function checkpoint(step: string) {
+    const file = path.join(archive!, step + '-checkpoint.json');
+    phase = step + '-checkpoint';
+    await expect.poll(() => existsSync(file), { timeout: multi ? 280_000 : 30_000 }).toBe(true);
+    check(!lstatSync(file).isSymbolicLink() && same(JSON.parse(readFileSync(file, 'utf8')), { step, batch, verified: true }),
+      '独立回读未通过');
     note(phase, { verified: true });
   }
 
@@ -231,7 +275,7 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
       '操作不属于预定页、主键或步骤');
     if (endpoint === template) {
       check(url.searchParams.size === 2 && url.searchParams.get('template') === 'true'
-        && url.searchParams.get('keyword') === batch && active().length === 2 && revision === 1 && a.id !== b.id, '下载未按本批筛选');
+        && url.searchParams.get('keyword') === batch && active().length === 2 && revision === base + 1 && a.id !== b.id, '下载未按本批筛选');
     } else {
       check(!url.search, '禁止写入额外参数');
       if (endpoint === upload) {
@@ -285,7 +329,7 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
               const data = body.data;
               if (resource === '/admin/login') {
                 part = 'identity';
-                check(typeof data.id === 'string' && data.administratorFlag === true && data.disabledFlag === false
+                check(typeof data.id === 'string' && (!multi || data.id === '1') && data.administratorFlag === true && data.disabledFlag === false
                   && data.permissionVersion && (!actorId || data.id === actorId), '身份或权限未确认');
                 actorId = data.id;
                 confirmed.add(page);
@@ -334,7 +378,8 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
     const result = await res.json();
     receipt(t.step, 'ack', { status, code: result.code });
     phase = t.step + '-verify';
-    if (t.step === 'stale') check(result.code === 30001 && result.msg === conflict, '并非预期的后行版本冲突');
+    if (t.step === 'stale' || t.step === 'invalid' || t.step === 'duplicate')
+      check(result.code === 30001 && result.msg === errors[t.step], '未按预期拒绝后行错误');
     else {
       check(result.code === 0, '业务处理未成功');
       if (t.step === 'advance') check(result.data === 1, '单行更新数不符');
@@ -351,10 +396,18 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
       page.goto(site + '/#/business/product/size-group/list', { waitUntil: 'domcontentloaded' }),
     ]);
     check(confirmed.has(page) && publication.revision === expectedRevision &&
-      publication.fields.length === Number(expectedRevision === 1), '运行时布局或管理员不符');
-    if (expectedRevision === 1) {
+      publication.fields.length === Number(expectedRevision === base + 1), '运行时布局或管理员不符');
+    if (expectedRevision === base + 1) {
       const entry = publication.fields[0];
       check(entry.field.code === fieldCode && entry.field.name === field.name && entry.edit && entry.create, '本批字段不可维护');
+      if (multi) {
+        check(entry.field.kind === 'USERS' && Array.isArray(entry.options), '缺少可编辑人员多选');
+        for (const [i, id] of [members.userA, members.userB].entries()) {
+          const matches = entry.options.filter((o: { label: string }) => o.label === labels[i]);
+          check(matches.length === 1 && matches[0].id === id && /^[1-9]\d{15,18}$/.test(id), '姓名不唯一或归属不符');
+        }
+        check(!entry.options.some((o: { label: string }) => o.label === batch + '-NONE'), '反例名称已存在');
+      }
     }
     await inspectCatalog(page);
   }
@@ -421,6 +474,10 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
     } else {
       await button(modal, '新增字段').click();
       await modal.getByPlaceholder('例如 IP').fill(field.name);
+      if (multi) {
+        await modal.locator('.design-form .ant-radio-wrapper').filter({ hasText: '人员多选' }).click();
+        await expect(modal.locator('.design-form .ant-radio-wrapper-checked')).toHaveText('人员多选');
+      }
     }
     const [result] = await Promise.all([waitGet(p, layout), submit({ step, page: p }, button(modal, '发布页面'))]);
     revision++;
@@ -433,7 +490,7 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
 
   function checkEntry(r: RecordState, row: any) {
     check(row?.id === r.id && row.version === r.version && row.code === r.code && row.label === r.code && row.editable === true
-      && same(row.extensions ?? {}, r.value ? { [fieldCode]: [r.value] } : {}), '维护行主键、版本、原值或可写状态不符');
+      && same(row.extensions ?? {}, r.value ? { [fieldCode]: multi ? (r === a ? [members.userA, members.userB] : [members.userB]) : [r.value] } : {}), '维护行主键、版本、原值或可写状态不符');
   }
 
   async function inspectWorkbook(page: Page) {
@@ -450,7 +507,11 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
         checkEntry(r, data.rows.find((row: any) => row.id === r.id));
         const line = panel.locator('tr.ant-table-row:visible[data-row-key="' + r.id + '"]');
         await expect(line).toContainText(r.code);
-        await expect(line).toContainText(r.value || '—');
+        if (multi) {
+          const visible = names(r);
+          await expect(line).toContainText(visible.join('、') || '—');
+          for (const label of labels.filter(l => !visible.includes(l))) await expect(line).not.toContainText(label);
+        } else await expect(line).toContainText(r.value || '—');
         await expect(button(line, '编辑')).toBeEnabled();
       }
       await expect(button(panel, '下载维护模板')).toBeEnabled();
@@ -475,11 +536,16 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
     ]);
     // 管理上下文禁止下载落盘，只从该次已核验的浏览器响应取工作簿。
     check(raw && event.suggestedFilename().endsWith('.xlsx'), '未观察到原生维护模板下载');
-    const target = step === 'download-clear' ? ['#清空', '#清空'] : [a.code + '2', b.code + '2'];
-    const file = prepare(raw, records, fieldCode, target);
+    const target = step === 'download-clear' ? ['#清空', '#清空']
+      : !multi ? [a.code + '2', b.code + '2'] : [labels.join('\n'), step === 'download' ? batch + '-NONE' : labels[1]];
+    const original = multi ? records.map(r => ({ ...r, value: names(r).join('\n') })) : records;
+    const file = prepare(field, revision, raw, original, fieldCode, target);
+    const duplicate = multi && step === 'download' ? prepare(field, revision, raw, original, fieldCode,
+      [target[0], labels[1] + '\n' + labels[1]]) : undefined;
     await verified(step, { keyword: batch, total: 2, matched: true, exactHeader: true, orderedKeys: [a.id, b.id],
-      original: checksum(raw), prepared: checksum(file), target });
-    return file;
+      original: checksum(raw), prepared: checksum(file), duplicate: duplicate && checksum(duplicate),
+      target: multi ? (step === 'download-clear' ? target : ['AB', duplicate ? 'missing' : 'B']) : target });
+    return { file, duplicate };
   }
 
   async function advance() {
@@ -513,7 +579,7 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
     await p.bringToFront();
   }
 
-  async function importFile(step: 'stale' | 'commit' | 'clear', file: Buffer) {
+  async function importFile(step: keyof typeof errors | 'commit' | 'clear', file: Buffer) {
     const panel = drawer(p);
     const [chooser] = await Promise.all([p.waitForEvent('filechooser'), button(panel, '导入更新').click()]);
     await chooser.setFiles({ name: filename, mimeType: mime, buffer: file });
@@ -521,8 +587,8 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
     await expect(dialog).toContainText('确认更新动态字段');
     await expect(dialog).toContainText(filename);
     await submit({ step, page: p, file }, button(dialog, '确认导入'));
-    if (step === 'stale') {
-      await expect(p.locator('.ant-message:visible').filter({ hasText: conflict }).first()).toBeVisible();
+    if (step !== 'commit' && step !== 'clear') {
+      await expect(p.locator('.ant-message:visible').filter({ hasText: errors[step] }).first()).toBeVisible();
       // 失败确认框可能保留，取消并离开原文档，绝不再次点击确认导入。
       if (await dialog.count()) {
         const cancel = button(dialog, '取消');
@@ -533,20 +599,20 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
       await dialog.waitFor({ state: 'hidden' });
       for (const r of records) {
         r.version++;
-        r.value = step === 'clear' ? '' : r.code + '2';
+        r.value = step === 'clear' ? '' : !multi ? r.code + '2' : r === a ? 'AB' : 'B';
       }
     }
     // 与导入页面的本地状态隔离，回查两条原生列表和工作簿，不依赖页面缓存。
-    await enter(p, 1);
+    await enter(p, base + 1);
     await openWorkbook(p);
-    await verified(step, step === 'stale' ? { rolledBack: true, message: conflict, staleKey: b.id,
+    await verified(step, step !== 'commit' && step !== 'clear' ? { rolledBack: true, message: errors[step], staleKey: b.id,
       submittedVersions: [0, 0], actualVersions: [a.version, b.version], firstKeyUnchanged: true } : { updated: 2 });
   }
 
   async function disable(r: RecordState) {
     const step = r === a ? 'disable-a' : 'disable-b';
     phase = step + '-select';
-    await enter(p, 1);
+    await enter(p, base + 1);
     const main = catalogRoot(p);
     const row = main.locator('tr.ant-table-row:visible[data-row-key="' + r.id + '"]');
     const box = row.locator('.ant-checkbox-input');
@@ -566,33 +632,61 @@ test('WB-206 尺码组动态字段维护模板，后行版本冲突整批回滚�
 
   try {
     await installGuard();
-    await enter(p, 0);
+    await enter(p, base);
+    const staff = multi ? await createWorkbookMembers(actor, members, async (step, event, facts) => {
+      ready();
+      receipt(step, event, { ...facts, revision });
+      if (event === 'read') await checkpoint(step);
+    }) : undefined;
+    if (staff) {
+      note('member-preflight', await staff.preflight());
+      if (preflight) {
+        await staff.close();
+        return;
+      }
+    }
     ready();
     check(!existsSync(path.join(run, 'create-a-sent.json')), '禁止重放历史目录');
     mkdirSync(run, { recursive: true });
     mkdirSync(archive);
     note('preflight', { expected: '两条全新组，空布局，移除仅本批创建的空字段', codes: [a.code, b.code], field });
+    if (staff) {
+      for (const key of ['create-role', 'create-first', 'create-second']) await staff.step(key);
+      await p.bringToFront();
+    }
     await create(a);
     await create(b);
     await design(false);
     await openWorkbook(p);
-    const stale = await download('download');
-    await advance();
-    await importFile('stale', stale);
-    await importFile('commit', await download('download-commit'));
-    await importFile('clear', await download('download-clear'));
+    const initial = await download('download');
+    if (multi) {
+      check(initial.duplicate, '重复选项反例未准备');
+      await importFile('invalid', initial.file);
+      await importFile('duplicate', initial.duplicate);
+    } else {
+      await advance();
+      await importFile('stale', initial.file);
+    }
+    await importFile('commit', (await download('download-commit')).file);
+    await importFile('clear', (await download('download-clear')).file);
     await disable(a);
     await disable(b);
     await design(true);
     ready();
-    check(index === 13 && revision === 2 && a.version === 3 && b.version === 4 && records.every(r => r.disabled && !r.value),
+    if (staff) {
+      for (const key of ['retire-second', 'retire-first', 'unbind-first']) await staff.step(key);
+      await staff.close();
+    }
+    check(index === 13 && revision === base + 2 && a.version === 3 && b.version === (multi ? 3 : 4) && records.every(r => r.disabled && !r.value),
       '最终状态不符');
-    note('final', { records, fieldCode, revision, committed: 2, cleared: 2, disabled: 2, checkpoints: index });
+    note('final', { records, fieldCode, revision, committed: 2, cleared: 2, disabled: 2, checkpoints: index + (staff ? 6 : 0) });
   } catch (e) {
-    const reason = e instanceof Error && /^[\u4e00-\u9fff，、。]+$/.test(e.message) ? e.message : '请复核最近一笔回执';
-    throw Error('第十三窗停止，禁止重试。阶段 ' + phase + '，' + reason);
+    const reason = e instanceof Error && /^组员核验未通过 [a-z\u4e00-\u9fff-]+，请核对回执 [0-9,]+$/.test(e.message)
+      ? e.message : e instanceof Error && /^[\u4e00-\u9fff，、。]+$/.test(e.message) ? e.message : '请复核最近一笔回执';
+    const lines = e instanceof Error ? [...(e.stack ?? '').matchAll(/(?:workbook-members|workbook-rollback\.spec)\.ts:(\d+)/g)].map(m => m[1]).slice(0, 4) : [];
+    throw Error('工作簿验收停止，禁止重发。阶段 ' + phase + '，' + reason + '，行 ' + lines.join(','));
   } finally {
     note('close', { index, phase, blocked, pending: ticket?.step, sent: !!ticket?.request, revision, fieldCode, records: active() });
     await actor.close();
   }
-});
+}
