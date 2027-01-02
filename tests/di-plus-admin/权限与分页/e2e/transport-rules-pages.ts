@@ -164,8 +164,14 @@ export function createTransportPages(page: Page, io: TransportIO) {
     await expect(drawer.locator('tr.ant-table-row:visible')).toHaveCount(1);
     const line = row(drawer,s.id);
     await expect(line).toContainText(transportBatch);
-    for (const value of [s.text, s.number]) {
-      await expect(line.getByText(value || '—', {exact:true}).first()).toBeVisible();
+    const positions = new Set<number>();
+    for (const [label, value] of [[textName, s.text], [numberName, s.number]]) {
+      const header = drawer.locator('thead th:visible').filter({hasText:label});
+      await expect(header).toHaveCount(1);
+      const index = await header.evaluate(cell => (cell as HTMLTableCellElement).cellIndex);
+      check(index >= 0 && !positions.has(index), '工作簿列位置重复或缺失');
+      positions.add(index);
+      await expect(line.locator(':scope > td').nth(index)).toHaveText(value || '—');
     }
     await expect(button(drawer, '下载维护模板')).toBeEnabled();
   }

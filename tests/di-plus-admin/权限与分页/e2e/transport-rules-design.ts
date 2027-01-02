@@ -81,7 +81,7 @@ function inspect(data: any, runtime: boolean, revision: number, codes?: Codes) {
 
 // 每步使用独立的原开发管理员上下文。列表只读空集，唯一写口必须由本次抽屉发布按钮触发。
 export function createTransportDesign(ctx: BrowserContext, witness: Witness) {
-  let started = false, failed = false, active = 0, last = Date.now();
+  let started = false, failed = false, draining = false, active = 0, last = Date.now();
   let stage = 'init', sent = false, ack = false, armed = false;
   let designs = 0, schemas = 0, lists = 0, version = '', session = '';
   const stop = () => { failed = true; };
@@ -105,6 +105,10 @@ export function createTransportDesign(ctx: BrowserContext, witness: Witness) {
     page.on('pageerror', stop);
     await ctx.route('**/*', async route => {
       const req = route.request(), method = req.method(), url = new URL(req.url()), p = url.pathname, q = url.searchParams;
+      // 最终页面已回读。停止新发的权限轮询，等已发送的读取完成后关闭上下文。
+      if (draining && url.origin === api && method === 'GET' && p === login + '/permission-version' && !url.search) {
+        return await route.abort('aborted').catch(() => {});
+      }
       let tracked = false;
       try {
         check(!failed && req.frame() === page.mainFrame() && !req.redirectedFrom() &&
@@ -303,6 +307,8 @@ export function createTransportDesign(ctx: BrowserContext, witness: Witness) {
       await button(tools, '退出设计').click();
       await quiet();
       await view(step === 'publish');
+      draining = true;
+      await quiet();
       check(!failed && sent === (step !== 'preflight') && ack === sent && designs === 2 + Number(ack));
       note('DV-transport-design', { step, designs, lists, schemas, writes: Number(sent), revision: initial + Number(ack) });
       return codes;
