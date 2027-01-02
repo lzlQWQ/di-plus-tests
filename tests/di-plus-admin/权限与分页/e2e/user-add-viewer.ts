@@ -121,7 +121,6 @@ export function createUserAddViewer(ctx: BrowserContext, ids: Ids, witness: Witn
   }
   function observe(p: string, data: any) {
     if (p === endpoint) identify(data);
-    if (p === factor) { check(data === false, 'ua-factor'); anonymous = true; }
     if (p === version) check(typeof data === 'string' && !!data &&
       (data === revision || phase === 'held' && grants === 0 || phase === 'denied' && grants === 1), 'ua-version');
     if (p === options) { checkDepartment(data); departments++; }
@@ -158,9 +157,13 @@ export function createUserAddViewer(ctx: BrowserContext, ids: Ids, witness: Witn
       check(['xhr', 'fetch'].includes(req.resourceType()) && !req.isNavigationRequest() &&
         !Object.keys(headers).some(k => /^(?:x-|proxy-|forwarded$|content-encoding$|transfer-encoding$)/i.test(k)),
         'ua-transport');
-      if (path === factor || path === endpoint && method === 'POST') {
-        check(!headers.authorization && !auth && (phase === 'new' || current?.step === 'logout' && current.ack),
-          'ua-anonymous');
+      // 路由切换重挂登录页时仍可触发匿名双因子探测。只有登录前、退出后发出的请求才是对应证据。
+      const beforeLogin = phase === 'new' && !auth && !current?.claimed;
+      const afterLogout = current?.step === 'logout' && current.ack && !auth;
+      if (path === factor) {
+        check(method === 'GET' && !headers.authorization, 'ua-factor-auth');
+      } else if (path === endpoint && method === 'POST') {
+        check(!headers.authorization && beforeLogin, 'ua-anonymous');
       } else check(auth && /^Bearer [^\s,]+$/.test(headers.authorization || '') &&
         digest(headers.authorization) === auth, 'ua-bearer');
       if (method === 'GET') check(!req.postDataBuffer(), 'ua-read-body');
@@ -203,6 +206,10 @@ export function createUserAddViewer(ctx: BrowserContext, ids: Ids, witness: Witn
         const { code, data } = await response.json();
         if (method === 'GET') {
           check(code === 0, 'ua-read-code');
+          if (path === factor) {
+            check(data === false, 'ua-factor');
+            if (beforeLogin || afterLogout) anonymous = true;
+          }
           observe(path, data);
         } else {
           check(current && current === ticket && current.sent && !current.ack, 'ua-ack');
@@ -286,10 +293,20 @@ export function createUserAddViewer(ctx: BrowserContext, ids: Ids, witness: Witn
     await form.getByPlaceholder('请输入姓名').fill(sample.realName);
     await form.getByPlaceholder('请输入手机号').fill(sample.phone);
     const control = form.locator('[data-change-field="departmentId"] .ant-select');
+    // 部门选项异步加载。等表单稳定后再筛选，避免数据返回时树只剩折叠的父节点。
+    await quiet(() => departments > 0);
     await control.locator('.ant-select-selector').click();
     await control.locator('input').fill(departmentName);
-    await page.locator('.ant-select-dropdown:visible .ant-select-tree-title:visible')
-      .filter({ hasText: /^\s*DEMO · 商品开发部\s*$/ }).click();
+    const match = page.locator('.ant-select-dropdown:visible .ant-select-tree-title:visible')
+      .filter({ hasText: /^\s*DEMO · 商品开发部\s*$/ });
+    await quiet(() => departments > 0);
+    if (!await match.count()) {
+      const parent = page.locator('.ant-select-dropdown:visible .ant-select-tree-treenode')
+        .filter({ hasText: /^\s*DEMO · 示例事业部\s*$/ });
+      const expand = parent.locator('.ant-select-tree-switcher_close');
+      if (await expand.count() === 1) await expand.click();
+    }
+    await match.click();
     await login.focus();
     await quiet(() => departments > 0);
     check((await control.innerText()).includes(departmentName) && (await form.innerText()).includes('启用') &&
@@ -404,6 +421,7 @@ export function createUserAddViewer(ctx: BrowserContext, ids: Ids, witness: Witn
     await quiet(() => grants === 2 && identities > before);
     await avatar().click();
     await quiet(() => true);
+    anonymous = false;
     arm('logout');
     await page.locator('.avatar-menu:visible').getByText('退出登录', { exact: true }).click();
     await page.waitForURL(u => u.origin === site && u.hash.startsWith('#/login'));
