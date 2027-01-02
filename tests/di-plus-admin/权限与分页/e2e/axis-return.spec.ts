@@ -96,24 +96,25 @@ function normalizeBody(step: Step, body: any) {
 async function exercise(browser: Browser) {
   const apply = process.env.DI_AXIS_PRECHECK !== '1';
   const batch = process.env.DI_ROLE_BATCH ?? '';
-  const duplicate = batch === 'DEMO-AX-0102B';
+  const retest = batch === 'DEMO-AX-0102C';
+  const duplicate = retest || batch === 'DEMO-AX-0102B';
   check((duplicate || batch === 'DEMO-AX-0102A') && (apply ? process.env.DI_ROLE_APPLY === batch : !process.env.DI_ROLE_APPLY)
     && process.env.TEST_RUN_DIR
     && !process.env.DEBUG && !process.env.PWDEBUG, '本次只接受已独立预检的新窗口');
   const runDir = scenarioRunDir(path.resolve(__dirname, '..'));
   const archive = process.env.DI_ROLE_WITNESS_DIR;
   const waitCheckpoint = process.env.DI_ROLE_WAIT_CHECKPOINT === '1';
-  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === (duplicate ? 'axis-real-0102-55' : 'axis-0102-55'),
+  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === (retest ? 'axis-retest-0102-55' : duplicate ? 'axis-real-0102-55' : 'axis-0102-55'),
     '必须指定独立窗口并启用逐笔见证');
   if (duplicate) {
-    const hash = createHash('sha256').update(readFileSync(path.join(path.dirname(archive), '0021-plan.json'))).digest('hex').toUpperCase();
-    check(hash === '4201146EFA035E126ECDBD6D05DF8B3C7DF2DBD71B3C84CF2BBF6C5F375E99BC' && hash === process.env.DI_AXIS_DUPLICATE,
+    const hash = createHash('sha256').update(readFileSync(path.join(path.dirname(archive), retest ? '0023-plan.json' : '0021-plan.json'))).digest('hex').toUpperCase();
+    check(hash === (retest ? 'C24A69B1A3995B655A82729D432CC3CBE3672F90097989FA4F28993F5E7642BB' : '4201146EFA035E126ECDBD6D05DF8B3C7DF2DBD71B3C84CF2BBF6C5F375E99BC') && hash === process.env.DI_AXIS_DUPLICATE,
       '同码新增专用计划未通过校验');
   }
   const username = batch + '-U';
-  const realName = duplicate ? '梁栩' : '秦沫';
+  const realName = retest ? '韩栎' : duplicate ? '梁栩' : '秦沫';
   const phone = process.env.DI_ROLE_SYNTHETIC_PHONE ?? '';
-  check(phone === '199' + (duplicate ? '1021' : '1004').padStart(8, '0'), '本批合成号码不匹配');
+  check(phone === '199' + (retest ? '1023' : duplicate ? '1021' : '1004').padStart(8, '0'), '本批合成号码不匹配');
   const steps = Object.keys(writes);
   let userId = '', departmentId = '', departmentName = '';
   let created = false, disabled = false, detached = false;
@@ -157,7 +158,7 @@ async function exercise(browser: Browser) {
       // 外部只读校验器自行观察，不从测试进程启动命令或接收业务指令。
       const file = path.join(archive, step + '-checkpoint.json');
       try {
-        await expect.poll(() => existsSync(file), { timeout: 165_000 }).toBe(true);
+        await expect.poll(() => existsSync(file), { timeout: 270_000 }).toBe(true);
         check(!lstatSync(file).isSymbolicLink(), '回执路径异常');
         const result = JSON.parse(readFileSync(file, 'utf8'));
         check(result.step === step && result.batch === batch && result.verified === true, '独立核对未通过');

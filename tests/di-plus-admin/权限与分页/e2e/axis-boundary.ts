@@ -19,7 +19,7 @@ export const axes = {
 export const visible = (stage: Stage, key: Axis) => !stage.startsWith(key + '-');
 export const forbidden = (key: Axis) => [axes[key].field, axes[key].label, axes[key].value];
 export const draft = (batch: string, stage: Stage) => ({
-  code: batch === 'DEMO-AX-0102B' && (stage === 'color-field' || stage === 'size-field')
+  code: ['DEMO-AX-0102B', 'DEMO-AX-0102C'].includes(batch) && (stage === 'color-field' || stage === 'size-field')
     ? sample.code : batch + '-T' + stages.indexOf(stage), name: batch + '-临时试填' + stages.indexOf(stage),
 });
 export function check(value: unknown, reason: string): asserts value {
@@ -100,7 +100,7 @@ export async function saveGuard(page: Page, batch: string, lock: () => void, dup
       if (!duplicate) {
         await route.abort('blockedbyclient');
       } else {
-        check(batch === 'DEMO-AX-0102B' && draft(batch, stage).code === sample.code, '不允许创建不同编码');
+        check(['DEMO-AX-0102B', 'DEMO-AX-0102C'].includes(batch) && draft(batch, stage).code === sample.code, '不允许创建不同编码');
         duplicate.authorize(stage);
         approved.add(request);
         duplicate.record(stage, 'sent', { method: 'POST', path: item, ...draft(batch, stage), group: group.id,
