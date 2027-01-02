@@ -327,3 +327,13 @@ ROLE-001 仅允许单工作进程、零重试。`DI_ROLE_APPLY` 必须与批号�
 ### YZ-AL-208　旧端企划与分配菜单权限
 
 - `npm run test:permissions:legacy:annual:menu` 限定 30085、已核实的 DI_OLD_STATE 和 DI_OLD_ANNUAL=DEMO-AL-208。先核库内测试岗角色和部门合并授权。以员工档案为可见对照，核菜单接口和页面上企划单、企划分配、企划看板、设计师任务、新设计师任务均无入口。同时核供应商档案可见、供应商地址档案未下发且页面无该菜单。禁止直达受限路由，不查业务列表。
+
+### YZ-204、YZ-REQ-02　旧站个人列和单据必填
+
+- 限隔离核准的 30085、测试岗及加密 DI_OLD_STATE。DI_OLD_COLUMNS=DEMO-PC-204 配合 `npm run test:permissions:legacy:columns` 实开用户表格参数，记录列数与勾选，取消、重开逐列比较。禁止查询账号名单或保存。
+- DI_OLD_REQUIRED=DEMO-REQ-02 配合 `npm run test:permissions:legacy:required` 先核空态再选款号和供应商，核对两组必填项与独立库。移动端账号、角色、授权仅核入口与按钮，不执行业务写入。
+
+### DV-02、RL-02　规则试填和引用条数
+
+- 仅在核准的原开发库、指定演练基线执行。`npm run test:permissions:design:trial` 从年度企划空结果打开设计器，检查系统必填、正则匹配与错误表达式、数值上下界、反向范围及小数精度。放弃并重开，核对配置未改。
+- `npm run test:permissions:reference:limit` 等待成本盘点面辅料表头全部就绪。管理端辅料列表、详情分别查空键、100 个重复键、101 个重复键、单键，预期无行、一行、30001、恢复一行。核实去重前数量限制，拦截业务写入。
