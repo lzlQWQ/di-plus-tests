@@ -55,6 +55,8 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
   let pending: Ticket | undefined;
   const marker = [1, 2].map(() => batch + '-' + randomUUID().replaceAll('-', '').toUpperCase()).join(',');
   let sent = 0, treeSent = false, queryGranted = false, menuReady = false;
+  const inspectAccess = process.env.DI_OLD_EMPLOYEE_ACCESS === 'compare-actions';
+  let restricted = false;
   let branch: string | undefined;
   let ctx: BrowserContext | undefined;
   try {
@@ -167,7 +169,13 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
           if (preferences && params.get('moduleCodes') === 'baEmployee') {
             const data = await res.json();
             check(res.ok() && data.code === 0);
-            queryGranted = String(data.data?.baEmployee?.grantCodes ?? '').split(',').includes('query');
+            const grants = new Set(String(data.data?.baEmployee?.grantCodes ?? '').split(','));
+            queryGranted = grants.has('query');
+            if (inspectAccess) {
+              restricted = queryGranted && grants.has('genUser') && !grants.has('genMbUser') &&
+                !grants.has('export') && !grants.has('print');
+              check(restricted);
+            }
             note('permission', { path: key, module: 'baEmployee', queryGranted });
           }
           if (key === listPath) {
@@ -205,6 +213,29 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
     await expect(page.locator('.treeList-aside:visible .tree-table .vxe-body--row:visible').first()).toBeVisible();
     await expect(query).toBeEnabled();
     check(treeSent && queryGranted && !unsafe);
+    if (inspectAccess) {
+      stage = '员工操作权限对照';
+      check(restricted);
+      const more = header.locator('.content-button-center .el-dropdown:visible button:visible');
+      await expect(more).toHaveCount(1);
+      await more.hover();
+      const menu = page.locator('.el-dropdown-menu:visible');
+      await expect(menu).toHaveCount(1);
+      const action = (label: RegExp) => menu.locator('.el-dropdown-menu__item').filter({ hasText: label });
+      const normal = action(/^\s*生成用户\s*$/);
+      const mobile = action(/^\s*生成移动用户\s*$/);
+      const exporting = action(/^\s*导出(?:\s*Excel)?\s*$/i);
+      await expect(normal).toBeVisible();
+      // 隐藏项也必须在本次菜单内找到，避免把选择器失效误判为权限收回。
+      for (const item of [mobile, exporting]) {
+        await expect(item).toHaveCount(1);
+        await expect(item).toBeHidden();
+      }
+      await page.mouse.move(950, 150);
+      await expect(menu).toHaveCount(0);
+      check(!unsafe && !sent);
+      note('restricted-menu', { query: true, genUser: true, genMbUser: false, export: false, actionsClicked: 0 });
+    }
     stage = '员工双码输入';
     await expect(header.locator('.el-select.bill-input-label input:visible').first()).toHaveValue(/员工/);
     await expect(status).toHaveValue(/在职/);
