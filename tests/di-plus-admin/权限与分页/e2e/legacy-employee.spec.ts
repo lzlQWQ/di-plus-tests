@@ -41,7 +41,7 @@ async function locate(page: Page, screen: { title: string }) {
   await menu.click();
   await page.mouse.move(950, 150);
 }
-test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', async ({ browser }, info) => {
+test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码对照', async ({ browser }, info) => {
   test.setTimeout(160_000);
   const out = scenarioRunDir(path.resolve(__dirname, '..'));
   const events: object[] = [];
@@ -53,7 +53,11 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
   };
   let stage = 'identity', verified = 0, unsafe = false;
   let pending: Ticket | undefined;
-  const marker = [1, 2].map(() => batch + '-' + randomUUID().replaceAll('-', '').toUpperCase()).join(',');
+  // 非空模式限定已核实的当前测试岗。工号、员工详情和个人参数不写回执。
+  const self = process.env.DI_OLD_EMPLOYEE_SELF;
+  const synthetic = () => batch + '-' + randomUUID().replaceAll('-', '').toUpperCase();
+  const marker = [self || synthetic(), synthetic()].join(',');
+  const sample = self ? '测试岗本人和合成码' : marker;
   let sent = 0, treeSent = false, queryGranted = false, menuReady = false;
   const inspectAccess = process.env.DI_OLD_EMPLOYEE_ACCESS === 'compare-actions';
   let restricted = false;
@@ -66,6 +70,8 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
       info.project.use.headless && info.project.use.video === 'off' && info.project.use.screenshot === 'off' && info.project.use.trace === 'off');
     check(createHash('sha256').update(base).digest('hex') === '9e79289c63f9440cfc055bfd66e05532425dbf601c0995fe5a482c2484f479da'
       && new URL(base).port === '30085');
+    if (self !== undefined) check(inspectAccess && /^\d{3,10}$/.test(self) &&
+      process.env.DI_OLD_EMPLOYEE_MATCH === 'verified-active-self-same-depot');
     const access = readState(base);
     ctx = await browser.newContext({ storageState: access.state, serviceWorkers: 'block',
       locale: 'zh-CN', viewport: { width: 1920, height: 1080 }, acceptDownloads: false });
@@ -133,7 +139,7 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
             }
             branch = body.treeid;
             ticket.request = req;
-            note('sent-' + ++sent, { path: key, employee: marker, state: body.state, pageNO: body.pageNO,
+            note('sent-' + ++sent, { path: key, employee: sample, state: body.state, pageNO: body.pageNO,
               pageSize: body.pageSize, isCheckDepots: 1, sameTree: true, original: true, match: 'IN' });
           }
         } else if (!asset && !boot && !preferences) {
@@ -181,7 +187,13 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
           if (key === listPath) {
             check(res.status() === 200 && ticket?.request === req && ticket === pending);
             const data = await res.json();
-            check(data.code === 0 && data.data?.total === 0 && Array.isArray(data.data.rows) && !data.data.rows.length);
+            const expected = self && ticket.state === 1 ? 1 : 0;
+            check(data.code === 0 && data.data?.total === expected && Array.isArray(data.data.rows) &&
+              data.data.rows.length === expected);
+            if (expected) {
+              const [row] = data.data.rows;
+              check(String(row.code) === self && String(row.state) === '1');
+            }
             ticket.passed = true;
           }
           await route.fulfill({ response: res });
@@ -197,7 +209,7 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
     const tenant = await conf.json();
     check(conf.ok() && tenant.code === 0 && /^[\w-]{1,64}$/.test(tenant.data));
     await conf.dispose();
-    note('before', { batch, marker, expected: '员工档案具查询权，同一部门双码在职、离职、在职均为零条' });
+    note('before', { batch, marker: sample, expected: self ? '同部门在职一人、离职排除、恢复在职一人' : '员工档案具查询权，同一部门双码在职、离职、在职均为零条' });
     stage = '员工档案入口';
     await page.goto(urlFor('mes/index.html#/main?tenantCode=' + encodeURIComponent(tenant.data)), { waitUntil: 'domcontentloaded' });
     await locate(page, { title: '员工档案' });
@@ -246,7 +258,7 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
     for (const state of [1, 0, 1] as const) {
       const label = state ? /在职/ : /离职/;
       stage = ['默认在职', '切换离职', '恢复在职'][verified];
-      note('input-' + (verified + 1), { stage, employee: marker, state, expected: '响应和表格均为空' });
+      note('input-' + (verified + 1), { stage, employee: sample, state, expected: self && state ? '响应和表格仅本人' : '响应和表格均为空' });
       const button = verified ? page.locator('.el-select-dropdown:visible .el-select-dropdown__item:visible')
         .filter({ hasText: label }) : query;
       if (verified) await status.click();
@@ -262,9 +274,18 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
       await result.finished();
       await expect(status).toHaveValue(label);
       await expect(input).toHaveValue(marker);
-      await expect(table.locator('.vxe-body--row:visible')).toHaveCount(0);
-      await expect(table.locator('.vxe-table--empty-content:visible,.vxe-table--empty-placeholder:visible').first()).toBeVisible();
-      note('verified-' + ++verified, { stage, state, http: result.status(), code: 0, total: 0, rows: 0, uiEmpty: true });
+      const count = self && state ? 1 : 0;
+      const rows = table.locator('.vxe-table--main-wrapper .vxe-body--row:visible');
+      await expect(rows).toHaveCount(count);
+      if (count && self) {
+        const cells = rows.locator('td:visible .vxe-cell');
+        await expect.poll(async () => (await cells.allTextContents()).some(v => v.trim() === self)).toBe(true);
+      } else {
+        await expect(table.locator('.vxe-body--row:visible')).toHaveCount(0);
+        await expect(table.locator('.vxe-table--empty-content:visible,.vxe-table--empty-placeholder:visible').first()).toBeVisible();
+      }
+      note('verified-' + ++verified, { stage, state, http: result.status(), code: 0, total: count, rows: count,
+        uiEmpty: !count, comparedSelf: Boolean(self) });
     }
     check(sent === 3 && verified === 3 && !unsafe && !pending);
     stage = 'complete';
@@ -275,7 +296,7 @@ test('YZ-EH-240 旧站员工档案查询授权及在职、离职双码空查', a
   } finally {
     await ctx?.close();
     note('end', { stage, sent, verified, blocked, unsafe, businessWrites: 0,
-      limitation: '原生页加载部门树，未采集树内容。空查仅核查询授权及状态参数，未验证非空排除、跨部门或多人回显' });
+      limitation: self ? '只比对本测试岗在职及离职排除，未采集人员资料，未验跨部门或多人回显' : '原生页加载部门树，未采集树内容。空查仅核查询授权及状态参数，未验证非空排除、跨部门或多人回显' });
     writeFileSync(path.join(out, 'legacy-employee.json'), JSON.stringify(events), { flag: 'wx' });
     check(!unsafe);
   }
