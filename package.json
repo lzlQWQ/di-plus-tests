@@ -18,6 +18,8 @@
     "test:permissions:role:apply": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"ROLE-001 \"",
     "test:permissions:legacy:step": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-ROLE \"",
     "test:permissions:sku:long": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"SKU-209 \"",
+    "test:permissions:legacy:warehouse": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-LOC-211 \"",
+    "test:permissions:warehouse:keys": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"WH-211 \"",
     "test:permissions:people:multi": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"MP-020 \"",
     "test:permissions:legacy:forms": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-FORM-020 \"",
     "test:permissions:admin:grants": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"ADMIN-292 \"",
