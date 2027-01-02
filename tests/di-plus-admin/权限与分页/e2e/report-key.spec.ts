@@ -1,4 +1,4 @@
-import { test, type Locator } from '@playwright/test';
+import { expect, test, type Browser, type Locator, type TestInfo } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -33,7 +33,8 @@ function check(value: unknown): asserts value {
 
 type Scope = {
   verified: boolean; demoOnly: boolean; checkedAt: string; actorSha256: string;
-  mode: 'track' | 'material'; ownerId: string;
+  mode: 'track' | 'material' | 'cost'; ownerId: string;
+  book?: string; month?: string; periodComplete?: boolean; stockVersion?: number; costVersion?: number;
   sourceField?: string; blockSourceSchema?: boolean;
   rows: { id: string; version: number; fields: object; batch?: string; itemCode?: string; itemId?: string; binId?: string;
     extensionSha256?: Record<string, string> }[];
@@ -41,14 +42,17 @@ type Scope = {
 
 const digest = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
-function preflight() {
+function preflight(cost: boolean) {
   const raw = process.env.DI_REPORT_SCOPE_JSON;
   delete process.env.DI_REPORT_SCOPE_JSON;
   let s: Scope;
   try { s = JSON.parse(raw ?? ''); } catch { throw Error('缺少本轮报表只读预检'); }
   check(s?.verified === true && s.demoOnly === true && /^[a-f0-9]{64}$/.test(s.actorSha256));
   const age = Date.now() - Date.parse(s.checkedAt);
-  check(age >= -5000 && age < 300_000 && ['track', 'material'].includes(s.mode));
+  check(age >= -5000 && age < 300_000 && (cost ? s.mode === 'cost' : ['track', 'material'].includes(s.mode)));
+  // 成本盘点仅支持整仓期间。只在预检确认该账簿本期仅含下列两个演示批次时进入。
+  if (cost) check(s.periodComplete === true && s.book === 'material' && s.month === month &&
+    s.costVersion === 9 && Number.isSafeInteger(s.stockVersion) && s.stockVersion! >= 0);
   const track = s.mode === 'track';
   if (track) check(s.blockSourceSchema === true && s.sourceField === group);
   const samples = track ? lines : lots;
@@ -64,7 +68,7 @@ function preflight() {
       if (lot.category === '面料') check(equal(hashes, {}));
       else {
         const entries = Object.entries(hashes);
-        check(entries.length === 1 && /^materialAccessory_ext_[0-9]+$/.test(entries[0][0]) &&
+        check(entries.length === 1 && (cost ? /^ext_[0-9]+$/ : /^materialAccessory_ext_[0-9]+$/).test(entries[0][0]) &&
           typeof entries[0][1] === 'string' && /^[a-f0-9]{64}$/.test(entries[0][1]));
       }
     }
@@ -92,34 +96,49 @@ async function cell(root: Locator, id: string, title: string, expected: string) 
 }
 
 test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备注复查', async ({ browser }, info) => {
+  await checkReport(browser, info, false);
+});
+
+test('RK-210C 成本盘点物料账簿、批次归属、来源投影与空备注复查', async ({ browser }, info) => {
+  await checkReport(browser, info, true);
+});
+
+async function checkReport(browser: Browser, info: TestInfo, cost: boolean) {
   check(!info.retry && !info.project.retries && info.config.workers === 1 && process.env.TEST_RUN_DIR);
   scenarioRunDir(path.resolve(__dirname, '..'));
-  const scope = preflight(), track = scope.mode === 'track';
+  const scope = preflight(cost), track = scope.mode === 'track';
   const width = Number(process.env.DI_WIDTH || 1366);
   check([1366, 1024, 390].includes(width));
-  const resource = track ? 'orderTrackNote' : 'stockMaterialMonthNote';
-  const target = track ? '/business/track/list?orderId=' + order : '/business/stock/material-month/list';
-  const query = track ? '/admin/order/track/page' : '/admin/stock/material-month/page';
+  const resource = cost ? 'financeMonthCost' : track ? 'orderTrackNote' : 'stockMaterialMonthNote';
+  const target = cost ? '/business/finance/month-cost/list' : track ? '/business/track/list?orderId=' + order : '/business/stock/material-month/list';
+  const query = cost ? '/admin/finance/month-cost/page' : track ? '/admin/order/track/page' : '/admin/stock/material-month/page';
   const option = '/admin/stock/material-month/options/warehouseId';
+  const defaultOption = '/admin/stock/month/options/warehouseId';
   const layout = '/admin/pageFields/' + resource + '/extensions';
   const source = '/admin/pageFields/productionOrder/extensions';
-  const refs = new Map([['/admin/pageFields/basicWarehouse/references', warehouse],
-    ['/admin/pageFields/basicLocation/references', bin]]);
+  const refs = new Map([['/admin/pageFields/basicWarehouse/references', warehouse]]);
+  if (cost) {
+    refs.set('/admin/pageFields/materialItem/references', lots[0].itemId);
+    refs.set('/admin/pageFields/materialAccessory/references', lots[1].itemId);
+  } else refs.set('/admin/pageFields/basicLocation/references', bin);
   const support = new Set(['/admin/login', '/admin/login/permission-version', '/admin/support/message/unread-count',
-    '/admin/support/dict/data/list', ...(track ? ['30979', '30980'] : ['30977']).map(n => '/admin/support/tableColumn/' + n)]);
+    '/admin/support/dict/data/list', ...(cost ? ['31490'] : track ? ['30979', '30980'] : ['30977']).map(n => '/admin/support/tableColumn/' + n)]);
   const identity = (id: string) => digest(id) === scope.actorSha256;
-  const noteKey = (id: string) => [resource, scope.ownerId, ...(track ? [] : [month]), id].join(':');
+  const noteKey = (id: string) => [resource, ...(cost ? ['material'] : []), scope.ownerId, ...(track ? [] : [month]), id].join(':');
   const keys = scope.rows.map(r => noteKey(r.id)).sort();
   const ctx = await admin(browser, width);
   const page = await ctx.newPage();
-  const root = page.locator(track ? 'section.track:visible' : 'section.month-report:visible');
+  const root = page.locator(cost ? 'section.month-cost:visible' : track ? 'section.track:visible' : 'section.month-report:visible');
   const form = root.locator('.query-form:visible');
   let stage = 'start', blocked = '', permission = '', whLabel = '';
   let sourceRefused = 0;
   let accessoryTitle = '';
+  const projections = new Set<string>();
+  let detailId = '';
+  const itemTitle = cost ? '货品编码' : '物料编码', closingTitle = cost ? '期末数量' : '期末';
   const archiveHashes = (id: string) => scope.rows.find(row => row.id === id)!.extensionSha256!;
   async function verifyArchiveText(target: Locator, id: string) {
-    // innerText 会折叠换行。按 PageWorkbook.reportText 的原始顺序、换行和空格核对显示值。
+    // 月结按换行、成本引用按顿号拼接。分别核原始顺序和空格，不记录选项正文。
     const text = await target.textContent();
     const [expected] = Object.values(archiveHashes(id));
     check(await target.isVisible() && (expected ? typeof text === 'string' && digest(text) === expected : text === '—'));
@@ -128,6 +147,23 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
   let split = false, explicit = false;
   function record(stepId: string, facts: object) {
     console.log('[TEST_CONTEXT]', JSON.stringify({ stepId, account: '原开发库已预检管理员', width, resource, ...facts }));
+  }
+  function validateProjection(data: Record<string, any>, id: string, view: string) {
+    const lot = lots.find(l => l.itemId === id);
+    check(lot && Array.isArray(data.columns) && Array.isArray(data.rows));
+    if (lot.category === '面料') check(equal(data.rows, []));
+    else {
+      const [[key, hash]] = Object.entries(archiveHashes(lot.id));
+      const columns = data.columns.filter((column: { code: string }) => column.code === key);
+      check(columns.length === 1 && typeof columns[0].label === 'string' && columns[0].label.trim());
+      const title = '辅料·' + compact(columns[0].label);
+      check(!accessoryTitle || accessoryTitle === title);
+      accessoryTitle = title;
+      const [row] = data.rows;
+      check(data.rows.length === 1 && row.id === id && equal(Object.keys(row.values), [key]) &&
+        typeof row.values[key] === 'string' && digest(row.values[key]) === hash);
+    }
+    projections.add(view + ':' + id);
   }
   function validateList(data: Record<string, any>) {
     const rows = data.list;
@@ -143,6 +179,20 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
         const row = rows.find(r => r.id === l.id);
         check(row && row.itemCode === 'DEMO-KH-04' && row.po === l.po && row.size === l.size &&
           row.color === '焦糖' && Number(row.quantity) === l.quantity);
+      }
+    } else if (cost) {
+      check(whLabel && data.book === '物料' && data.month === month && data.warehouseName === whLabel &&
+        data.stockClosed === false && data.status === '草稿' && data.version === scope.costVersion &&
+        data.stockVersion === scope.stockVersion && Array.isArray(data.history) &&
+        equal(data.history.map((h: {operation:string}) => h.operation).sort(),
+          ['核定入库成本','核定入库成本','月调价','月调价','盘点审核','金额月结','锁定财务期间','解锁财务期间','金额反月结'].sort()));
+      for (const lot of lots) {
+        const row = rows.find(r => r.id === lot.id);
+        check(row && row.materialId === lot.itemId && row.accessoryFlag === (lot.category === '辅料') &&
+          row.itemCode === lot.itemCode && row.batch === lot.batch && row.styleId == null && row.skuId == null);
+        for (const [key, n] of Object.entries({ opening: 0, inbound: lot.inbound, outbound: lot.outbound, closing: lot.closing })) {
+          check(typeof row[key] === 'string' && /^\d+(?:\.\d+)?$/.test(row[key]) && Number(row[key]) === n);
+        }
       }
     } else {
       check(whLabel && data.month === month && data.warehouseName === whLabel && data.closed === false &&
@@ -192,15 +242,21 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
         const refId = !track ? refs.get(p) : undefined;
         if (p === query) {
           check(permission && q.get('pageNum') === '1' && /^[1-9]\d{0,2}$/.test(q.get('pageSize') ?? ''));
-          if (track) {
+          if (cost) {
+            check(whLabel && options && reads < 2 && ['lot-pair', 'lot-return'].includes(stage) &&
+              only('pageNum', 'pageSize', 'book', 'warehouseId', 'month') && q.get('book') === 'material' &&
+              q.get('warehouseId') === warehouse && q.get('month') === month);
+          } else if (track) {
             check(only('pageNum', 'pageSize', 'orderId', 'split', 'keyword') && q.get('orderId') === order &&
               q.get('split') === String(split) && q.get('keyword') === (explicit ? bill : null));
           } else {
             check(whLabel && only('pageNum', 'pageSize', 'warehouseId', 'month', 'keyword') &&
               q.get('warehouseId') === warehouse && q.get('month') === month && q.get('keyword') === keyword);
           }
-        } else if (!track && p === option) {
+        } else if (!track && (p === option || cost && p === defaultOption)) {
           check(permission && only('keyword'));
+          // 默认成品账簿挂载时只允许同一演示仓的空检索，绝不放行成品账簿查询。
+          if (p === defaultOption) check(stage === 'start' && !q.get('keyword'));
           // 仓库控件首次展开或批量选择框挂载时会自动查全部仓库，只收紧空条件。
           if (!q.get('keyword')) {
             q.set('keyword', code);
@@ -210,6 +266,9 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
         } else if (refId) {
           check(permission && only('view', 'ids') && ['list', 'detail'].includes(q.get('view') || '') &&
             (!q.has('ids') || q.get('ids') === refId));
+          if (cost && refId !== warehouse) {
+            check(reads > 0 && q.get('ids') === refId && (q.get('view') === 'list' || detailId === refId));
+          }
         } else if (p === '/admin/support/feedback/page') {
           // FeedbackDao.xml 同时要求创建日期大于等于开始日、小于等于截止日。空区间排除所有反馈。
           check(only('pageNum', 'pageSize') && q.get('pageNum') === '1' && q.has('pageSize'));
@@ -243,10 +302,12 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
             } else if (p === '/admin/support/feedback/page') {
               check(Number(data.total) === 0 && equal(data.list, []));
               feedback++;
-            } else if (p === option) {
+            } else if (p === option || cost && p === defaultOption) {
               check(Array.isArray(data) && data.length === 1 && data[0].value === warehouse &&
                 !data[0].disabled && data[0].label.startsWith(code + ' · ') && (!whLabel || whLabel === data[0].label));
               whLabel = data[0].label;
+            } else if (cost && refId && refId !== warehouse) {
+              validateProjection(data, refId, q.get('view')!);
             } else if (refId) {
               check(Array.isArray(data.rows) && data.rows.length <= (q.has('ids') ? 1 : 0) &&
                 data.rows.every((r: { id: string; values: object }) => r.id === refId && equal(r.values, {})));
@@ -273,7 +334,9 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
     async function verify(actionName: string, click: Locator) {
       stage = actionName;
       const before = reads;
-      record(stage + '-before', { split, input: track ? bill : keyword, expectedRows: track && !split ? 1 : keys.length });
+      if (cost) projections.clear();
+      record(stage + '-before', { split, input: cost ? { book: '物料', warehouse: code, month } : track ? bill : keyword,
+        expectedRows: track && !split ? 1 : keys.length });
       await Promise.all([
         page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === query, { timeout: 20000 }),
         click.click(),
@@ -296,10 +359,21 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
             await cell(root, line.id, '订单数量', String(line.quantity));
           }
         } else {
+          if (cost) {
+            const summary = compact(await root.locator('.summary').innerText());
+            check(summary.includes(compact(whLabel) + '·物料·' + month) &&
+              summary.includes('数量未结') && summary.includes('草稿'));
+          }
           for (const lot of lots) {
-            await cell(root, lot.id, '物料编码', lot.itemCode);
+            if (cost) {
+              await expect.poll(() => blocked || projections.has('list:' + lot.itemId), { timeout: 7500 }).toBe(true);
+              await cell(root, lot.id, '期初数量', '0');
+              await cell(root, lot.id, '入库数量', String(lot.inbound));
+              await cell(root, lot.id, '出库数量', String(lot.outbound));
+            }
+            await cell(root, lot.id, itemTitle, lot.itemCode);
             await cell(root, lot.id, '批号', lot.batch);
-            await cell(root, lot.id, '期末', String(lot.closing));
+            await cell(root, lot.id, closingTitle, String(lot.closing));
             await verifyArchiveText(await visibleCell(root, lot.id, accessoryTitle), lot.id);
           }
         }
@@ -308,8 +382,8 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
         projection: track && !split ? '汇总无备注' : '各行备注版本零、备注扩展空', valuesMatch: true,
         ...(!track ? { archive: '面料无值，辅料多选展示摘要逐行一致' } : {}) });
     }
-    record('scope', { input: track ? { order: bill } : { warehouse: code, month, keyword },
-      key: track ? '订单主键 + 配码行主键' : '仓库主键 + 月份 + 批次主键', rows: keys.length,
+    record('scope', { input: cost ? { book: '物料', warehouse: code, month, keys, lots } : track ? { order: bill } : { warehouse: code, month, keyword },
+      key: cost ? '账簿 + 仓库主键 + 月份 + 批次主键' : track ? '订单主键 + 配码行主键' : '仓库主键 + 月份 + 批次主键', rows: keys.length,
       expected: '仅核固定演练行、来源与空备注投影，未验证非空备注分离', feedback: '空日期区间' });
     await page.goto(site + '/#' + target, { waitUntil: 'domcontentloaded' });
     await form.waitFor({ state: 'visible', timeout: 32000 });
@@ -330,12 +404,22 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
     } else {
       stage = 'period';
       const field = (label: string) => form.locator('.ant-form-item:visible').filter({ has: page.locator('label').filter({ hasText: label }) });
+      if (cost) {
+        const book = field('账簿').locator('.ant-select:visible');
+        const current = book.locator('.ant-select-selection-item:visible');
+        if ((await current.innerText()).trim() !== '物料') {
+          await book.locator('.ant-select-selector').click();
+          await page.locator('.ant-select-dropdown:visible .ant-select-item-option:visible').filter({ hasText: /^物料$/ }).click();
+          await settled();
+        }
+        check((await current.innerText()).trim() === '物料' && !reads);
+      }
       const period = field('月份').locator('.ant-picker input:visible');
       await period.click();
       await period.fill(month);
       await period.press('Enter');
       check(await period.inputValue() === month);
-      await form.locator('input.month-keyword:visible,.month-keyword input.ant-input:visible').fill(keyword);
+      if (!cost) await form.locator('input.month-keyword:visible,.month-keyword input.ant-input:visible').fill(keyword);
       const picker = field('仓库').locator('.ant-select:visible');
       await picker.locator('.ant-select-selector').click();
       await settled();
@@ -352,24 +436,31 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
       await verify('lot-pair', choice);
       for (const lot of lots) {
         stage = 'lot-detail';
+        detailId = lot.itemId;
         record('detail-before', { batch: lot.batch, item: lot.itemCode, month });
-        await (await cell(root, lot.id, '物料编码', lot.itemCode)).click();
+        await (await cell(root, lot.id, itemTitle, lot.itemCode)).click();
         check(await root.locator('tr[data-row-key="' + lot.id + '"]').getAttribute('aria-current') === 'true');
         await action(root, /^详\s*情$/).click();
         const panel = page.locator('.record-panel:visible');
-        await panel.getByText('物料批次 · ' + month, { exact: true }).waitFor();
+        await panel.getByText(cost ? '批次成本' : '物料批次 · ' + month, { exact: true }).waitFor();
         await settled();
-        for (const [title, value] of [['物料编码', lot.itemCode], ['批号', lot.batch], ['期末', String(lot.closing)]]) {
+        if (cost) await expect.poll(() => blocked || projections.has('detail:' + lot.itemId), { timeout: 7500 }).toBe(true);
+        for (const [title, value] of [[itemTitle, lot.itemCode], ['批号', lot.batch], [closingTitle, String(lot.closing)]]) {
           const label = panel.locator('.ant-descriptions-item-label:visible').filter({ hasText: new RegExp('^' + title + '$') });
           check((await label.locator('..').locator('.ant-descriptions-item-content').innerText()).trim() === value);
         }
         const labels = panel.locator('.ant-descriptions-item-label:visible');
         const names = (await labels.allInnerTexts()).map(compact);
-        check(names.filter(name => name === accessoryTitle).length === 1);
-        const value = labels.nth(names.indexOf(accessoryTitle)).locator('..').locator('.ant-descriptions-item-content');
-        await verifyArchiveText(value, lot.id);
+        // 成本详情只加载当前行对应的档案类型，面料详情不能混入辅料列。
+        if (cost && lot.category === '面料') check(!names.some(name => name.startsWith('辅料·')));
+        else {
+          check(names.filter(name => name === accessoryTitle).length === 1);
+          const value = labels.nth(names.indexOf(accessoryTitle)).locator('..').locator('.ant-descriptions-item-content');
+          await verifyArchiveText(value, lot.id);
+        }
         await panel.getByRole('button', { name: '关闭窗口' }).click();
         await panel.waitFor({ state: 'hidden' });
+        detailId = '';
         record('detail-after', { batch: lot.batch, sameSource: true, balanceMatch: true, archiveMatch: true });
       }
       await verify('lot-return', search);
@@ -377,8 +468,9 @@ test('RK-210 跟单配码或物料仓月结的原行键、汇总边界及空备�
     await settled();
     check(!blocked && !writes && layouts > 0);
     record('complete', { reads, layouts, limited, feedback, writes, sourceRefused, nonemptyNotesVerified: false, rechecked: true });
-  } catch {
-    record('stopped', { stage, blocked, reads, layouts, options, limited, feedback, writes, sourceRefused });
+  } catch (error) {
+    const lines = error instanceof Error ? Array.from((error.stack ?? '').matchAll(/report-key\.spec\.ts:(\d+):/g), m => m[1]) : [];
+    record('stopped', { stage, lines, projectionCount: projections.size, blocked, reads, layouts, options, limited, feedback, writes, sourceRefused });
     throw Error('报表只读核验未通过，请按脱敏步骤检查');
   } finally { await ctx.close(); }
-});
+}
