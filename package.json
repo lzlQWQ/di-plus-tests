@@ -36,6 +36,7 @@
     "test:permissions:allocation": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"AL-208 \" --workers=1",
     "test:permissions:report:conflict": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"RN-210 \" --workers=1",
     "test:permissions:ordinary:item": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"MA-292 \" --workers=1",
+    "test:permissions:legacy:annual:menu": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-AL-208 \" --workers=1",
     "test:permissions:legacy:location:parent": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"YZ-LOC-212 \" --workers=1",
     "test:permissions:user:add:revoke": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"UA-211 \" --workers=1",
     "test:permissions:role:selection": "playwright test --config tests/di-plus-admin/权限与分页/e2e/playwright.config.ts --project=di-plus-admin-chromium --grep \"RS-001 \" --workers=1",

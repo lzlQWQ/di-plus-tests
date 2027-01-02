@@ -323,3 +323,7 @@ ROLE-001 仅允许单工作进程、零重试。`DI_ROLE_APPLY` 必须与批号�
 
 - 在独立 30085 测试站用 `npm run test:permissions:legacy:location:parent`。沿用 YZ-LOC-211 目标，设置 PLAYWRIGHT_NO_COPY_PROMPT=1。只读查明授权范围、两仓互非祖先且查询词各命中一仓、两库位名各命中一行且都无客户限制。DI_OLD_LOCATION_PAIR 仅通过进程环境传入两组已核实的仓库和库位键、名称及编码，回执仅记操作和计数。
 - 拦下初始无条件加载。按 A、B、A 查询并选择父仓，五次查询顺序为本仓 A、B 查 A、本仓 B、A 查 B、本仓 A。核父键、子键、列表编码名称、当前树节点与两个跨仓空结果。业务查询开始后遇对话框或任何写入即失败。
+
+### YZ-AL-208　旧端企划与分配菜单权限
+
+- `npm run test:permissions:legacy:annual:menu` 限定 30085、已核实的 DI_OLD_STATE 和 DI_OLD_ANNUAL=DEMO-AL-208。先核库内测试岗角色和部门合并授权。以员工档案为可见对照，核菜单接口和页面上企划单、企划分配、企划看板、设计师任务、新设计师任务均无入口。禁止直达受限路由，不查业务列表。
