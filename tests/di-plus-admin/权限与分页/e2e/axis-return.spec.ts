@@ -9,7 +9,7 @@ import { admin, api, site } from './context';
 import { check, sample, stages, plan, productReads, resources, saveGuard, type FieldMap, type Stage as AxisStage } from './axis-boundary';
 import { taskFilter } from './task-filter';
 import { taskAssignment } from './task-assignment';
-import { taskGrants, taskStages, isTaskStage, type TaskStage } from './task-profile';
+import { nameOnly, taskBatch, taskPerson, taskGrants, taskStages, isTaskStage, type TaskStage } from './task-profile';
 type Stage = AxisStage | TaskStage;
 import { hold, exerciseAxis } from './axis-page';
 
@@ -44,9 +44,10 @@ const writes = {
   'noTarget-fields': axisWrites['begin-fields'], 'targetBack-fields': axisWrites['begin-fields'],
 } as const;
 type Step = keyof typeof writes;
-const taskSteps: Step[] = ['create-role','create-viewer','begin-fields','begin-menu','create-task','login',
+const fullTaskSteps: Step[] = ['create-role','create-viewer','begin-fields','begin-menu','create-task','login',
   'noName-fields','nameBack-fields','noDirectory-menu','directoryBack-menu','noTarget-fields','targetBack-fields',
   'logout','cancel-task','retire-menu','retire-fields','disable-viewer','unbind-viewer'];
+const taskSteps = nameOnly ? [...fullTaskSteps.slice(0,8),...fullTaskSteps.slice(12)] : fullTaskSteps;
 const scopeNames = ['颜色档案', '尺码组', '尺码档案', '款号档案'];
 const ranges = scopeNames.map((_, i) => ({ dataScopeType: 105 + i, viewType: 1, departmentIds: [] }));
 const sameSet = (a: string[], b: string[]) => isDeepStrictEqual([...a].sort(), [...b].sort());
@@ -113,13 +114,13 @@ async function exercise(browser: Browser, taskMode: boolean) {
   const batch = process.env.DI_ROLE_BATCH ?? '';
   const retest = batch === 'DEMO-AX-0102C';
   const duplicate = retest || batch === 'DEMO-AX-0102B';
-  check((taskMode ? batch === 'DEMO-OT-0102A' && !process.env.DI_AXIS_RETIRE : duplicate || batch === 'DEMO-AX-0102A') && (apply ? process.env.DI_ROLE_APPLY === batch : !process.env.DI_ROLE_APPLY)
+  check((taskMode ? batch === taskBatch && !process.env.DI_AXIS_RETIRE && (!nameOnly || !process.env.DI_TASK_RESUME) : duplicate || batch === 'DEMO-AX-0102A') && (apply ? process.env.DI_ROLE_APPLY === batch : !process.env.DI_ROLE_APPLY)
     && process.env.TEST_RUN_DIR
     && !process.env.DEBUG && !process.env.PWDEBUG, '本次只接受已独立预检的新窗口');
   const runDir = scenarioRunDir(path.resolve(__dirname, '..'));
   const archive = process.env.DI_ROLE_WITNESS_DIR;
   const waitCheckpoint = process.env.DI_ROLE_WAIT_CHECKPOINT === '1';
-  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === (taskMode ? 'task-self-0102-55' : retest ? 'axis-retest-0102-55' : duplicate ? 'axis-real-0102-55' : 'axis-0102-55'),
+  check(waitCheckpoint && archive && path.basename(path.dirname(archive)) === (taskMode ? nameOnly ? 'task-name-0102-55' : 'task-self-0102-55' : retest ? 'axis-retest-0102-55' : duplicate ? 'axis-real-0102-55' : 'axis-0102-55'),
     '必须指定独立窗口并启用逐笔见证');
   if (duplicate) {
     const hash = createHash('sha256').update(readFileSync(path.join(path.dirname(archive), retest ? '0023-plan.json' : '0021-plan.json'))).digest('hex').toUpperCase();
@@ -127,18 +128,19 @@ async function exercise(browser: Browser, taskMode: boolean) {
       '同码新增专用计划未通过校验');
   }
   if (taskMode) {
-    const raw = readFileSync(path.join(path.dirname(archive), '0024-plan.json'));
+    const raw = readFileSync(path.join(path.dirname(archive), nameOnly ? '0026-plan.json' : '0024-plan.json'));
     const hash = createHash('sha256').update(raw).digest('hex').toUpperCase();
-    check(hash === 'CB3D3C88CB4419CAD36B3C4CEFD9EB5EDDCCF7F52EF356DEFA43434D367FBA91', '任务演练限定窗口');
+    check(hash === (nameOnly ? '473C80B1C6F5372741F19578E35AACFB1B416F38E2A93C02B3199D26725598BF' :
+      'CB3D3C88CB4419CAD36B3C4CEFD9EB5EDDCCF7F52EF356DEFA43434D367FBA91'), '任务演练限定窗口');
     const document = JSON.parse(raw.toString('utf8'));
-    check(hash === process.env.DI_TASK_PLAN && document.batch === batch && document.number === 24
+    check(hash === process.env.DI_TASK_PLAN && document.batch === batch && document.number === (nameOnly ? 26 : 24)
       && isDeepStrictEqual(document.steps, taskSteps) && !Object.keys(document.tables).length
       && !document.layouts.length && !document.mps && isDeepStrictEqual(document.members.roles,[batch]), '本人筛选核对计划不符');
   }
   const username = batch + '-U';
-  const realName = taskMode ? '韩屿' : retest ? '韩栎' : duplicate ? '梁栩' : '秦沫';
+  const realName = taskMode ? taskPerson : retest ? '韩栎' : duplicate ? '梁栩' : '秦沫';
   const phone = process.env.DI_ROLE_SYNTHETIC_PHONE ?? '';
-  check(phone === '199' + (taskMode ? '1024' : retest ? '1023' : duplicate ? '1021' : '1004').padStart(8, '0'), '本批合成号码不匹配');
+  check(phone === '199' + (taskMode ? nameOnly ? '1029' : '1024' : retest ? '1023' : duplicate ? '1021' : '1004').padStart(8, '0'), '本批合成号码不匹配');
   const steps = taskMode ? taskSteps : Object.keys(axisWrites);
   const grants = (stage: Stage) => {
     check(isTaskStage(stage) === taskMode, '不同业务的授权不可混用');
@@ -149,7 +151,7 @@ async function exercise(browser: Browser, taskMode: boolean) {
   const failedChecks: string[] = [];
   let awaitingRead: Step | undefined;
   const payload = taskMode
-    ? { roleName:'任务本人核对岗0102A', roleCode:batch, remark:'任务本人筛选演练 ' + batch }
+    ? { roleName:'任务本人核对岗' + batch.slice(-5), roleCode:batch, remark:'任务本人筛选演练 ' + batch }
     : { roleName: '款色款码核对岗' + batch.slice(-5), roleCode: batch, remark: '款色款码引用演练 ' + batch };
   const ctx = await admin(browser, 1366);
   const page = await ctx.newPage();
@@ -723,7 +725,7 @@ async function exercise(browser: Browser, taskMode: boolean) {
     await tabs[1].close();
     const p = tabs[0];
     await p.bringToFront();
-    check(signedIn && (taskMode ? matches(snapshots.get(p), 'targetBack') : matches(snapshots.get(p), 'saved') && blocker.complete()), '退出前身份或提交前检查不足');
+    check(signedIn && (taskMode ? matches(snapshots.get(p), nameOnly ? 'nameBack' : 'targetBack') : matches(snapshots.get(p), 'saved') && blocker.complete()), '退出前身份或提交前检查不足');
     await p.locator('button[aria-label$="账户菜单"]:visible').first().click();
     await session('logout', p.locator('.avatar-menu:visible').getByText('退出登录', { exact: true }));
     await p.waitForURL(url => url.hash.startsWith('#/login'));
@@ -828,7 +830,7 @@ async function exercise(browser: Browser, taskMode: boolean) {
           {menuIds:currentMenu, commands:Object.keys(taskGrants(start).leaves)});
       }
     }
-    for (const stage of taskStages.slice(taskStages.indexOf(start)+1)) {
+    for (const stage of taskStages.slice(taskStages.indexOf(start)+1, nameOnly ? 3 : undefined)) {
       check(taskCheck && tabs.length === 2, '缺少原始查询');
       await taskCheck.prepare(stage);
       await tabs[1].bringToFront();
@@ -1215,7 +1217,7 @@ test('AX-216 款色与款码，原生切回两帧、受限保存与回执、原�
   try { await exercise(browser, false); } finally { native.intact(); }
 });
 
-test('OT-061 本人有任务时单撤姓名、员工查询和责任人，复授重选', async ({ browser }, info) => {
+test(nameOnly ? 'OT-061B 原页撤姓名清除本人筛选并复授' : 'OT-061 本人有任务时单撤姓名、员工查询和责任人，复授重选', async ({ browser }, info) => {
   test.setTimeout(1_500_000);
   check(info.retry === 0 && info.project.retries === 0 && info.config.workers === 1 && info.project.use.trace === 'off'
     && info.project.use.screenshot === 'off' && info.project.use.video === 'off' && info.project.use.headless === true

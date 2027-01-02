@@ -2,7 +2,10 @@ import { expect, type Page, type Route } from '@playwright/test';
 import { isDeepStrictEqual } from 'node:util';
 import { api, site } from './context';
 
-const batch = 'DEMO-OT-0102A', person = '韩屿', title = batch + '-核对工艺单';
+import { taskBatch as batch, taskPerson as person, nameOnly } from './task-profile';
+const title = batch + '-核对工艺单';
+const personLabel = new RegExp('^' + person + '(?:（.*）)?$');
+const historic = (id:string) => id === '2138068180298366977' || nameOnly && id === '2139254131511001089';
 const reason = batch + '-验收结束', productionId = '2138068063851905026', productionNo = 'MO2612300822034377';
 const target = site + '/#/business/tasks/list', base = '/admin/order/task';
 const source = '/admin/order/production-order/' + productionId;
@@ -116,12 +119,12 @@ export function taskAssignment(page: Page, options: TaskOptions) {
         ['APPROVED','FINANCED'].includes(data.status) && data.adjustmentStatus !== 'PENDING', '来源状态');
       sourceReady = true;
     } else if (p === '/admin/user/options') {
-      const records = data.filter((x: any) => x.value === userId || /^韩屿(?:（.*）)?$/.test(x.label));
+      const records = data.filter((x: any) => x.value === userId || personLabel.test(x.label));
       if (sourceOnly) {
         check(!records.length, '姓名查重');
         return;
       }
-      check(records.length === 1 && records[0].value === userId && /^韩屿(?:（.*）)?$/.test(records[0].label), '唯一临时成员');
+      check(records.length === 1 && records[0].value === userId && personLabel.test(records[0].label), '唯一临时成员');
       usersReady = true;
     } else if (p === list || p === '/admin/support/feedback/page') {
       const hit = p === list && !!number && q.get('number') === number;
@@ -181,7 +184,7 @@ export function taskAssignment(page: Page, options: TaskOptions) {
         const {code,data} = await response.json();
         if (step) {
           check(witness && code === 0 && fresh(data) && (step === 'create-task' ?
-            data !== userId && data !== productionId && data !== '2138068180298366977' : data === taskId), '写回主键');
+            data !== userId && data !== productionId && !historic(data) : data === taskId), '写回主键');
           taskId = data;
           cancelled = step === 'cancel-task';
           await witness(step,'ack',{status:200,code,taskId,userId});
@@ -229,12 +232,12 @@ export function taskAssignment(page: Page, options: TaskOptions) {
       return;
     }
     // 原生员工选项没有远程检索参数。保持真实响应，先遮蔽其他选项，再在原控件中只按演练姓名搜索。
-    await page.addStyleTag({content:'.ant-select-dropdown .ant-select-item-option:not([title="韩屿"]):not([title^="韩屿（"]){visibility:hidden!important}'});
+    await page.addStyleTag({content:'.ant-select-dropdown .ant-select-item-option:not([title="' + person + '"]):not([title^="' + person + '（"]){visibility:hidden!important}'});
     const assignee = field('assigneeId').locator('.ant-select');
     await assignee.locator('.ant-select-selector').click();
     await assignee.locator('input[role=combobox]').fill(person);
     await expect.poll(() => usersReady).toBe(true);
-    const candidate = dropdown.locator('.ant-select-item-option:visible').filter({hasText:/^韩屿(?:（.*）)?$/});
+    const candidate = dropdown.locator('.ant-select-item-option:visible').filter({hasText:personLabel});
     await expect(candidate).toHaveCount(1);
     await candidate.click();
     await expect(assignee.locator('.ant-select-selection-item')).toContainText(person);
@@ -260,7 +263,7 @@ export function taskAssignment(page: Page, options: TaskOptions) {
 
   async function verify(expected: TaskProof) {
     check(fresh(expected.taskId) && /^OT\d{10,22}$/.test(expected.number) && expected.userId === userId &&
-      expected.dueDate === dueDate && expected.taskId !== '2138068180298366977' &&
+      expected.dueDate === dueDate && !historic(expected.taskId) &&
       (expected.status === 'PENDING' && expected.version === 0 || expected.status === 'CANCELLED' && expected.version === 1), '回执范围');
     if (!initialized) {
       taskId = expected.taskId;
@@ -329,7 +332,7 @@ export function taskAssignment(page: Page, options: TaskOptions) {
   }
   // 仅传入已持久化的本批签收主键，复核原生详情后再生成可撤销凭据。不触发新派单。
   async function recover(id: string) {
-    check(fresh(id) && !initialized && id !== userId && id !== '2138068180298366977' && id !== productionId, '接续任务');
+    check(fresh(id) && !initialized && id !== userId && !historic(id) && id !== productionId, '接续任务');
     taskId = id;
     await start(true);
     await expect.poll(() => detail > 0,{timeout:25_000}).toBe(true);

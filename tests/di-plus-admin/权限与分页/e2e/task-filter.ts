@@ -1,14 +1,14 @@
 import { expect, type Page, type Route } from '@playwright/test';
 import { isDeepStrictEqual as same } from 'node:util';
 import { api, site } from './context';
-import { taskStages, type TaskStage } from './task-profile';
+import { taskBatch, taskPerson as name, taskStages, type TaskStage } from './task-profile';
 
 export { taskStages, type TaskStage };
 type Filter = 'explicit' | 'both' | 'self' | 'empty';
 type Sample = { userId: string; taskId: string; number: string };
 const target = site + '/#/business/tasks/list';
 const list = '/admin/order/task/page', schema = '/admin/pageFields/orderTask/extensions';
-const staff = 'person_assigneeId', name = '韩屿';
+const staff = 'person_assigneeId';
 const shared = new Set(['/admin/login', '/admin/login/permission-version', '/admin/login/two-factor',
   '/admin/support/dict/data/list', '/admin/support/message/unread-count', '/admin/support/tableColumn/31000']);
 const timeout = 20_000;
@@ -38,7 +38,7 @@ export async function taskFilter(page: Page, { userId, taskId, number }: Sample,
   const guard = () => check(!fault && !disposed, fault || '此页校验已结束');
   function note(part: string, facts: object) {
     console.log('[TEST_CONTEXT]', JSON.stringify({ stepId: 'OT-061-' + stage + '-' + part,
-      account: 'DEMO-OT-0102A-U', taskId, number, stage, ...facts }));
+      account: taskBatch + '-U', taskId, number, stage, ...facts }));
   }
   function fail(reason: string) {
     fault ||= reason;
