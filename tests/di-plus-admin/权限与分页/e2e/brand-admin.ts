@@ -5,22 +5,25 @@ import type { FieldMap } from './axis-boundary';
 import { brandGrants, isBrandStage } from './brand-profile';
 
 type Ids = { roleId: string; userA: string; userB: string; userC: string; userId: string; fieldCode: string };
+type ColumnIds = Pick<Ids, 'roleId' | 'userId' | 'fieldCode'>;
 type Witness = (step: string, phase: 'sent' | 'ack' | 'read', facts: Record<string, unknown>) => Promise<void>;
-const batch = 'DEMO-BR-0102A';
-const payload = { roleCode: batch, roleName: '品牌核对岗0102A', remark: '品牌核验 ' + batch };
+const brandBatch = 'DEMO-BR-0102A', columnBatch = 'DEMO-PC-0102A';
 const deptA = '2138812701441261569', deptB = '2138812717807435778', viewerDept = '2138644544172851201';
-const departmentNames: Record<string, string> = {
-  [deptA]: 'D47部甲R0018', [deptB]: 'D47部乙R0018', [viewerDept]: 'D47部甲P0016',
-};
-const members = [
-  { key: 'userA', label: 'a', username: batch + '-A', realName: '韩禾', phone: '19900001025', departmentId: deptA },
-  { key: 'userB', label: 'b', username: batch + '-B', realName: '林柏', phone: '19900001026', departmentId: deptB },
-  { key: 'userC', label: 'c', username: batch + '-C', realName: '韩禾', phone: '19900001027', departmentId: deptB },
-  { key: 'userId', label: 'viewer', username: batch + '-U', realName: '苏晴', phone: '19900001028', departmentId: viewerDept },
+const columnDept = '1';
+const brandMembers = [
+  { key: 'userA', label: 'a', username: brandBatch + '-A', realName: '韩禾', phone: '19900001025', departmentId: deptA },
+  { key: 'userB', label: 'b', username: brandBatch + '-B', realName: '林柏', phone: '19900001026', departmentId: deptB },
+  { key: 'userC', label: 'c', username: brandBatch + '-C', realName: '韩禾', phone: '19900001027', departmentId: deptB },
+  { key: 'userId', label: 'viewer', username: brandBatch + '-U', realName: '苏晴', phone: '19900001028', departmentId: viewerDept },
 ] as const;
-type Member = typeof members[number];
-const viewer = members[3];
-const steps = (
+const columnViewer = { key: 'userId', label: 'viewer', username: columnBatch + '-U', realName: '陆禾',
+  phone: '19900001032', departmentId: viewerDept } as const;
+type Member = typeof brandMembers[number] | typeof columnViewer;
+const columnSteps = (
+  'create-role create-viewer begin-ranges begin-fields begin-menu full-fields revoke-fields restore-fields ' +
+  'retire-menu retire-fields retire-ranges disable-viewer unbind-viewer'
+).split(' ');
+const brandSteps = (
   'create-role create-a create-b create-c create-viewer seed-ranges seed-fields seed-menu ' +
   'full-menu full-fields selfScope-ranges noName-fields noName-menu noName-ranges noDirectory-menu noDirectory-fields ' +
   'editDraft-ranges editDraft-fields editDraft-menu empBDisabled-menu empBDisabled-fields disable-b empBDisabled-ranges ' +
@@ -80,15 +83,54 @@ function normalize(path: string, input: any) {
   return body;
 }
 
-function grants(step: string, code: string) {
+function grants(step: string, code: string, column: boolean) {
   const stage = step.split('-')[0];
   if (stage === 'retire') return { fields: {} as FieldMap, ids: [] as string[], leaves: {} as Record<string,string>, ranges: [] as Range[] };
+  if (column) {
+    check(['begin', 'full', 'revoke', 'restore'].includes(stage), '未知个人列授权阶段');
+    const view = { canView: true, canEdit: false };
+    const fields: FieldMap = { 'productSizeGroup.code': view, 'productSizeGroup.disabledFlag': view };
+    if (stage !== 'revoke') fields['productSizeGroup.name'] = view;
+    if (stage === 'full' || stage === 'restore') {
+      check(/^ext_[1-9]\d{15,18}$/.test(code), '未确认已发布的尺码组字段');
+      fields['productSizeGroup.' + code] = view;
+    }
+    const leaves = { 'support:tableColumn:delete': '82', 'support:tableColumn:query': '83',
+      'support:tableColumn:update': '84', 'product:sizeGroup:query': '547' };
+    return { fields, leaves, ids: ['2', '563', '520', '546', ...Object.values(leaves)].sort(),
+      ranges: [{ dataScopeType: 106, viewType: 3, departmentIds: [columnDept] }] };
+  }
   check(isBrandStage(stage), '未知品牌授权阶段');
   return brandGrants(stage, code, { deptA, deptB });
 }
 
-// 此页面只操作本批管理员 UI。品牌档案、布局、普通岗登录使用调用方独立的页面与守卫。
 export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: Witness) {
+  return createAdmin(ctx, ids, witness, 'brand');
+}
+
+export async function createColumnAdmin(ctx: BrowserContext, ids: ColumnIds, witness: Witness) {
+  return createAdmin(ctx, ids, witness, 'column');
+}
+
+// 仅管理本批角色与员工。布局、业务页面与普通岗会话由调用方独立管理。
+async function createAdmin(ctx: BrowserContext, ids: ColumnIds & Partial<Ids>, witness: Witness, kind: 'brand' | 'column') {
+  const column = kind === 'column';
+  const batch = column ? columnBatch : brandBatch;
+  const payload = column ? { roleCode: batch, roleName: '个人列核对岗0102A', remark: '个人列核验 ' + batch }
+    : { roleCode: batch, roleName: '品牌核对岗0102A', remark: '品牌核验 ' + batch };
+  const steps = column ? columnSteps : brandSteps;
+  const viewer = column ? columnViewer : brandMembers[3];
+  const members: readonly Member[] = column ? [columnViewer] : brandMembers;
+  const departmentNames: Record<string, string> = { [viewerDept]: 'D47部甲P0016' };
+  if (!column) Object.assign(departmentNames, { [deptA]: 'D47部甲R0018', [deptB]: 'D47部乙R0018' });
+  const plan = (step: string) => grants(step, ids.fieldCode, column);
+  // 个人列先验证旧布局，发布后首次进入 full-fields 才能启用新的字段编码。
+  let published = '';
+  function confirmField(required: boolean) {
+    if (column && !required && ids.fieldCode === '' && !published) return;
+    check(/^ext_[1-9]\d{15,18}$/.test(ids.fieldCode) && (!published || ids.fieldCode === published), '公司字段编码缺失或变化');
+    published = ids.fieldCode;
+  }
   const page = await ctx.newPage();
   const list = page.locator('.role-list');
   const setting = page.locator('.role-setting');
@@ -183,7 +225,7 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
       } finally { await response.dispose(); }
     } catch {
       locked = true;
-      console.log('[TEST_CONTEXT]', JSON.stringify({ stepId: 'brand-admin-denied', active, method,
+      console.log('[TEST_CONTEXT]', JSON.stringify({ stepId: kind + '-admin-denied', active, method,
         path: url.origin === api ? path.replace(/\d{6,}/g, ':id').slice(0, 90) : '资源' }));
       await route.abort('blockedbyclient').catch(() => {});
     }
@@ -283,6 +325,12 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
       page.goto(site + '/#/system/user/index', { waitUntil: 'domcontentloaded' })]);
     confirmAdmin(user);
     const all = flatten(departments);
+    if (column && !departmentNames[columnDept]) {
+      const found = all.filter(d => d.id === columnDept);
+      check(found.length === 1 && typeof found[0].departmentName === 'string' && found[0].departmentName.trim(),
+        '指定部门未唯一命中');
+      departmentNames[columnDept] = found[0].departmentName;
+    }
     for (const [id, name] of Object.entries(departmentNames)) {
       const matches = all.filter(d => d.id === id || d.departmentName === name);
       check(matches.length === 1 && matches[0].id === id && matches[0].departmentName === name, '演练部门不唯一或名称变更');
@@ -320,6 +368,7 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
 
   async function verifyUser(m: Member, disabled: boolean, bound: boolean, direct = true) {
     const id = ids[m.key];
+    check(validId(id), '未确认成员主键');
     const found = await queryUser(await openUsers(), m.username);
     const row = found[0];
     check(found.length === 1 && row.id === id && row.username === m.username && row.realName === m.realName &&
@@ -361,7 +410,9 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
     check(name, '未限定部门');
     await control.locator('.ant-select-selector').click();
     await control.locator('input').fill(name);
-    const match = page.locator('.ant-select-dropdown:visible .ant-select-tree-title:visible').filter({ hasText: new RegExp('^\\s*' + name + '\\s*$') });
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = page.locator('.ant-select-dropdown:visible .ant-select-tree-title:visible')
+      .filter({ hasText: new RegExp('^\\s*' + escaped + '\\s*$') });
     await expect(match).toHaveCount(1, { timeout: 12000 });
     await match.click();
     if (multiple) await control.locator('input').press('Escape');
@@ -375,7 +426,7 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
     const form = await openUsers();
     for (const term of [realName, phone, username]) {
       const found = await queryUser(form, term);
-      const known = members.filter(x => ids[x.key] && x.realName === term).map(x => ids[x.key]);
+      const known = members.filter(x => ids[x.key] && x.realName === term).map(x => ids[x.key]!);
       check(sameSet(found.map((r: { id: string }) => r.id), known), '登录名、号码或同名名单与批次不符');
     }
     const [catalog] = await Promise.all([get(roleList), button(root, '添加成员').click()]);
@@ -409,6 +460,7 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
     const bound = m === viewer;
     await verifyUser(m, !disable, bound, false);
     const id = ids[m.key];
+    check(validId(id), '未确认待变更成员');
     await selectRow(root, id);
     const label = disable ? '禁用' : '启用';
     await button(root, label).click();
@@ -440,7 +492,7 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
     check(result.roleId === ids.roleId && sameSet(result.selectedMenuId.map(String), expected), '功能权限回读不符');
   }
   async function setMenu() {
-    const target = grants(active, ids.fieldCode);
+    const target = plan(active);
     await readMenu(currentMenu);
     const search = tab.locator('input[placeholder^="搜索菜单"]');
     if (currentMenu.length) {
@@ -480,9 +532,10 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
 
   async function setRanges() {
     await readRanges(ranges);
-    const after = grants(active, ids.fieldCode).ranges;
+    const after = plan(active).ranges;
     const search = tab.getByPlaceholder('搜索业务名称、说明或当前范围');
-    for (const [type, name] of [[1, '用户管理'], [103, '品牌档案']] as const) {
+    const definitions: [number, string][] = column ? [[106, '尺码组']] : [[1, '用户管理'], [103, '品牌档案']];
+    for (const [type, name] of definitions) {
       const from = ranges.find(r => r.dataScopeType === type);
       const to = after.find(r => r.dataScopeType === type);
       if (same(from, to)) continue;
@@ -490,14 +543,14 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
       const row = tab.locator('.scope-selection tr.ant-table-row:visible[data-row-key="' + type + '"]');
       await expect(row).toContainText(name);
       const select = row.locator('.ant-select[data-scope-choice]:visible').first();
-      const choice = !to ? '未设置' : type === 1 ? '指定部门' : '仅本人';
+      const choice = !to ? '未设置' : to.viewType === 3 ? '指定部门' : '仅本人';
       if (from?.viewType !== to?.viewType) {
         await select.locator('.ant-select-selector').click();
         await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content:visible')
           .filter({ hasText: new RegExp('^\\s*' + choice + '\\s*$') }).click();
       }
       await expect(select).toContainText(choice);
-      if (to && type === 1) {
+      if (to?.viewType === 3) {
         const multi = row.locator('.scope-dept-select:visible');
         const tags = multi.locator('.ant-select-selection-item');
         const before = from?.departmentIds ?? [];
@@ -526,7 +579,7 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
   async function setFields() {
     const { roleId } = ids;
     const before = currentFields;
-    const after = grants(active, ids.fieldCode).fields;
+    const after = plan(active).fields;
     verifyFields(await inspect('字段权限', fields, true), roleId, before);
     const changes = [];
     const search = tab.getByPlaceholder('搜索模块、字段或编码');
@@ -571,7 +624,7 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
     }
     guard();
     checked = true;
-    return { collisions: 0, verifiedDepartments: 3, plannedMembers: 4, writes: 0 };
+    return { collisions: 0, verifiedDepartments: Object.keys(departmentNames).length, plannedMembers: members.length, writes: 0 };
   }
 
   // 调用方先独立校验完整回执。只重建原状态，缺回读或有在途操作时不得在此猜测结果。
@@ -581,12 +634,13 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
     const completed = done.filter(key => steps.includes(key));
     check(same(completed, steps.slice(0, completed.length)), '已见证管理员步骤不是连续前缀');
     if (!completed.length) return preflight();
-    check(validId(ids.roleId) && /^ext_[1-9]\d{15,18}$/.test(ids.fieldCode), '接续缺少已确认的角色或公司字段');
+    check(validId(ids.roleId), '接续缺少已确认的角色');
+    confirmField(completed.includes('full-fields'));
     const disabled = new Set<Member>();
     for (const key of completed) {
-      if (key.endsWith('-menu')) currentMenu = grants(key,ids.fieldCode).ids;
-      if (key.endsWith('-fields')) currentFields = grants(key,ids.fieldCode).fields;
-      if (key.endsWith('-ranges')) ranges = grants(key,ids.fieldCode).ranges;
+      if (key.endsWith('-menu')) currentMenu = plan(key).ids;
+      if (key.endsWith('-fields')) currentFields = plan(key).fields;
+      if (key.endsWith('-ranges')) ranges = plan(key).ranges;
       for (const m of members) {
         if (key === 'retire-' + m.label || key === 'disable-' + m.label) disabled.add(m);
         if (key === 'enable-' + m.label) disabled.delete(m);
@@ -628,8 +682,8 @@ export async function createBrandAdmin(ctx: BrowserContext, ids: Ids, witness: W
 
   async function step(key: string) {
     guard();
-    check(!!key && !active && key === steps[index] && validSession() &&
-      /^ext_[1-9]\d{15,18}$/.test(ids.fieldCode), '管理员批次或步骤不合法');
+    check(!!key && !active && key === steps[index] && validSession(), '管理员批次或步骤不合法');
+    confirmField(key === 'full-fields');
     if (!checked) await preflight();
     active = key;
     try {
