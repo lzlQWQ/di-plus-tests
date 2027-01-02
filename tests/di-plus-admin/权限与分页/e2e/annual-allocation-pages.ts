@@ -518,7 +518,17 @@ export function allocationPages(rt:AllocationRuntime, config:AllocationConfig) {
     await quiet(rt,p,'allocation');
     check(response.status()===200 && response.request().frame()===p.mainFrame() &&
       download.suggestedFilename()==='企划分配-设计师分配.xlsx','download');
-    const file=workbook(await response.body(),s);
+    // 以实际保存给用户的字节验表，避免浏览器把响应正文按字符集解码。
+    const stream=await download.createReadStream();
+    const chunks:Buffer[]=[];
+    let length=0;
+    for await(const part of stream) {
+      length+=part.length;
+      check(length<524288,'download-limit');
+      chunks.push(Buffer.from(part));
+    }
+    check(!await download.failure(),'download-failed');
+    const file=workbook(Buffer.concat(chunks),s);
     const sha256=digest(file);
     await excel.click();
     rt.picker();

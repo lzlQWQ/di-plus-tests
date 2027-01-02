@@ -95,8 +95,14 @@ export function createAllocationViewer(ctx:BrowserContext,ids:Ids,witness:Witnes
           check(['xhr','fetch'].includes(request.resourceType()) && !request.isNavigationRequest() &&
             !Object.keys(headers).some(k=>/^(?:x-|proxy-|forwarded$|content-encoding$|transfer-encoding$)/i.test(k)),
             'viewer-transport');
-          if (path===factor || m==='POST') {
-            check(!headers.authorization && (step==='login' && !sent || step==='logout' && ack),'viewer-anonymous');
+          // 登录成功切换路由时可能重挂登录页，双因子探测始终是匿名 GET。
+          // 在请求发出时确定是否属于登录前或退出后的证据，迟到响应不能跨阶段计数。
+          const entrance=step==='login' && !sent;
+          const exit=step==='logout' && ack;
+          if (path===factor) {
+            check(m==='GET' && !headers.authorization,'viewer-factor-auth');
+          } else if (m==='POST') {
+            check(!headers.authorization && entrance,'viewer-anonymous');
           } else {
             check(/^Bearer [^\s,]+$/.test(headers.authorization || '') &&
               (step!=='login' || ack) && !(step==='logout' && ack),'viewer-bearer');
@@ -127,7 +133,10 @@ export function createAllocationViewer(ctx:BrowserContext,ids:Ids,witness:Witnes
             const {code,data}=await response.json();
             check(code===0,'viewer-code');
             if (m==='GET') {
-              if (path===factor) { check(data===false,'viewer-factor'); anonymous=true; }
+              if (path===factor) {
+                check(data===false,'viewer-factor');
+                if (entrance || exit) anonymous=true;
+              }
               if (path===login) { identity(data); reads++; }
               if (path===version) check(!revision || String(data)===revision,'viewer-version');
             } else {

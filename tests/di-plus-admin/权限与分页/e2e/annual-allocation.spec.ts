@@ -40,6 +40,9 @@ function seal() {
   check(receipt.kind==='open' && receipt.signature===env.DI_AL_SEAL && receipt.cipher===digest(path.join(signed,'open.dpapi')),'open');
 }
 
+// Edge 的下载中心会打开第二个页面。此用例用 Playwright 自带的无头 Chromium，严格保留单页校验。
+test.use({channel:''});
+
 test('AL-208 设计师分配原单撤销导入、换版拒存、重导及额度释放',async({browser},info)=>{
   test.setTimeout(3_600_000);
   const preview=env.DI_AL_PREFLIGHT==='1' && !env.DI_ROLE_APPLY;
